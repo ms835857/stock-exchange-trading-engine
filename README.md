@@ -51,3 +51,10 @@ Run `make bench` to write `graphs/bench_deadlock.csv` and a PNG graph. It times
 10,000 resource requests for each algorithm at 4, 8, 16, 32, and 64 accounts.
 The included graph records one run on the current Linux machine. Re-run the
 benchmark on the demo machine before reporting final performance numbers.
+
+The Member 2 Qt panel is in `app/book_panel.h` and `app/book_panel.cpp`. Pass
+Member 1's running engine `QProcess*` to `BookPanel` when adding it to the shared
+window. It consumes complete newline-terminated stdout records without waiting
+on the GUI thread. To preview the panel alone, install `qtbase5-dev`, run
+`make gui-demo`, then run `./build/book_panel_demo`. The preview's
+`--smoke` option checks that a split `BOOK` record, trade, and balance render.
