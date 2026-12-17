@@ -26,9 +26,11 @@
 #include <poll.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "common/protocol.hpp"
+#include "price_candles.hpp"
 
 namespace {
 
@@ -38,6 +40,7 @@ struct StockSummary {
     int low = 0;
     std::uint64_t volume = 0;
     std::multimap<std::int64_t, int> recent_prices;
+    exchange::CandleSeries candles;
 };
 
 using MarketSummary = std::array<StockSummary, std::size(exchange::stocks)>;
@@ -74,6 +77,19 @@ struct Threshold { double percent; };
 struct Snapshot {};
 
 using FeedEvent = std::variant<TradeUpdate, ManualHalt, Threshold, Snapshot>;
+
+std::int64_t monotonic_ms() {
+    struct timespec now {};
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
+        throw std::system_error(errno, std::generic_category(), "read monotonic clock");
+    }
+    return static_cast<std::int64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1'000'000;
+}
+
+struct QueuedEvent {
+    FeedEvent value;
+    std::int64_t received_ms;
+};
 
 std::optional<FeedEvent> parse_trade(const std::string &line) {
     std::istringstream fields(line);
@@ -132,10 +148,10 @@ public:
         return result;
     }
 
-    void enqueue(FeedEvent event) {
+    void enqueue(FeedEvent event, std::int64_t received_ms = monotonic_ms()) {
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
-            events_.push_back(event);
+            events_.push_back({event, received_ms});
         }
         sem_post(&ready_);
     }
@@ -165,17 +181,18 @@ private:
 
     int consume() {
         for (;;) {
-            int result;
-            do {
-                result = sem_wait(&ready_);
-            } while (result == -1 && errno == EINTR);
+            const int result = wait_for_work();
+            if (cancelled_) return 0;
             if (result == -1) {
-                std::perror("sem_wait");
+                if (errno == ETIMEDOUT) {
+                    if (!close_due_candles(monotonic_ms())) return cancelled_ ? 0 : 1;
+                    continue;
+                }
+                std::perror("wait for feed work");
                 return 1;
             }
 
-            if (cancelled_) return 0;
-            std::optional<FeedEvent> event;
+            std::optional<QueuedEvent> event;
             bool engine_offline = false;
             {
                 std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -188,13 +205,39 @@ private:
             }
             if (!event) {
                 if (!engine_offline) return 0;
+                if (!close_due_candles(monotonic_ms(), true)) return cancelled_ ? 0 : 1;
                 const bool announced = publish(STDOUT_FILENO, "OFFLINE\n", "write OFFLINE");
                 return announced || cancelled_ ? 0 : 1;
             }
-            if (!std::visit([this](const auto &value) { return process(value); }, *event)) {
+            // Use the reader's receipt time so queued trades can still update
+            // their candle when the builder briefly falls behind.
+            if (!close_due_candles(event->received_ms) ||
+                !std::visit([this, &event](const auto &value) {
+                    return process(value, event->received_ms);
+                }, event->value)) {
                 return cancelled_ ? 0 : 1;
             }
         }
+    }
+
+    int wait_for_work() {
+        std::optional<std::int64_t> next;
+        for (const auto &stock : market_) {
+            const auto deadline = stock.candles.deadline();
+            if (deadline && (!next || *deadline < *next)) next = deadline;
+        }
+
+        int result;
+        do {
+            if (next) {
+                const struct timespec deadline {static_cast<time_t>(*next / 1000),
+                                                static_cast<long>((*next % 1000) * 1'000'000)};
+                result = sem_clockwait(&ready_, CLOCK_MONOTONIC, &deadline);
+            } else {
+                result = sem_wait(&ready_);
+            }
+        } while (result == -1 && errno == EINTR);
+        return result;
     }
 
     bool publish(int fd, const std::string &line, const char *destination) const {
@@ -218,12 +261,35 @@ private:
         return false;
     }
 
-    bool process(const TradeUpdate &trade) {
+    bool publish_candle(std::size_t index, const exchange::PriceCandle &candle) const {
+        std::ostringstream line;
+        line << "CANDLE " << exchange::stocks[index] << ' ' << candle.start_ms << ' '
+             << candle.open << ' ' << candle.high << ' ' << candle.low << ' '
+             << candle.close << ' ' << candle.volume << '\n';
+        return publish(STDOUT_FILENO, line.str(), "write CANDLE");
+    }
+
+    bool close_due_candles(std::int64_t now, bool closing = false) {
+        for (std::size_t index = 0; index < market_.size(); ++index) {
+            auto &candles = market_[index].candles;
+            const auto deadline = candles.deadline();
+            if (!deadline || (!closing && *deadline > now)) continue;
+            const auto completed = candles.close();
+            if (!publish_candle(index, *completed)) return false;
+        }
+        return true;
+    }
+
+    bool process(const TradeUpdate &trade, std::int64_t received_ms) {
         StockSummary &stock = market_[trade.stock];
         stock.last = trade.price;
         stock.high = std::max(stock.high, trade.price);
         stock.low = stock.volume == 0 ? trade.price : std::min(stock.low, trade.price);
         stock.volume += trade.quantity;
+
+        if (const auto completed = stock.candles.add(trade.price, trade.quantity, trade.timestamp, received_ms)) {
+            if (!publish_candle(trade.stock, *completed)) return false;
+        }
 
         auto &prices = stock.recent_prices;
         const std::int64_t newest = prices.empty() ? trade.timestamp :
@@ -246,10 +312,10 @@ private:
             [](const auto &left, const auto &right) { return left.second < right.second; });
         const double rise = (trade.price - low->second) * 100.0 / low->second;
         const double fall = (high->second - trade.price) * 100.0 / high->second;
-        return std::max(rise, fall) <= *threshold_ || process(ManualHalt{true});
+        return std::max(rise, fall) <= *threshold_ || process(ManualHalt{true}, received_ms);
     }
 
-    bool process(const ManualHalt &command) {
+    bool process(const ManualHalt &command, std::int64_t) {
         if (halted_ == command.halted) return true;
         if (!publish(gateway_fd_, command.halted ? "HALT\n" : "RESUME\n", "write to halt_fifo")) {
             return false;
@@ -258,12 +324,12 @@ private:
         return publish(STDOUT_FILENO, halted_ ? "HALTED 1\n" : "HALTED 0\n", "write HALTED");
     }
 
-    bool process(const Threshold &threshold) {
+    bool process(const Threshold &threshold, std::int64_t) {
         threshold_ = threshold.percent;
         return true;
     }
 
-    bool process(Snapshot) const {
+    bool process(Snapshot, std::int64_t) const {
         write_snapshot(market_);
         return true;
     }
@@ -271,7 +337,7 @@ private:
     int gateway_fd_;
     int logger_fd_;
     std::mutex queue_mutex_;
-    std::deque<FeedEvent> events_;
+    std::deque<QueuedEvent> events_;
     sem_t ready_;
     bool engine_offline_ = false;
     std::atomic<bool> cancelled_{false};
@@ -289,11 +355,13 @@ public:
     ssize_t read_events(int fd, FeedPipeline &pipeline, Parser parse) {
         char buffer[4096];
         const ssize_t count = read(fd, buffer, sizeof buffer);
+        if (count <= 0) return count;
+        const auto received_ms = monotonic_ms();
         for (ssize_t index = 0; index < count; ++index) {
             const char byte = buffer[index];
             if (byte == '\n') {
                 if (!discarding_) {
-                    if (auto event = parse(pending_)) pipeline.enqueue(*event);
+                    if (auto event = parse(pending_)) pipeline.enqueue(*event, received_ms);
                 }
                 pending_.clear();
                 discarding_ = false;

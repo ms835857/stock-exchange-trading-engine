@@ -21,7 +21,7 @@ ifeq ($(strip $(QT5_DEV_ROOT)),)
 endif
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -fPIC -no-pie $(QT_CFLAGS) $(filter %.cpp,$^) $(LDFLAGS) $(QT_LIBS) $(LDLIBS) -o $@
 
-build/feed: module3-feed/feed.cpp module3-feed/feed_pipeline.hpp $(wildcard common/*.hpp)
+build/feed: module3-feed/feed.cpp $(wildcard module3-feed/*.hpp common/*.hpp)
 	mkdir -p build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -pthread $< $(LDFLAGS) $(LDLIBS) -o $@
 
