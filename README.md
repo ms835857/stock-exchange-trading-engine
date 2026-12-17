@@ -30,3 +30,10 @@ threads. The reader and dispatcher communicate through mutex protected queues
 and POSIX semaphores. The matcher owns the order book, so only one thread
 updates balances or matching state. The matcher thread uses a 1 MiB stack set
 with `pthread_attr_setstacksize`. Send SIGINT to stop an idle engine cleanly.
+
+Each trade also starts `build/settler` with a one trade pipe. The child waits
+100 ms, appends a `SETTLED TRADE ...` record to the FIFO directory's
+`settled.log`, and exits. The dispatcher reaps children and prints cumulative
+`SETTLE settled unsettled` counts. `SETTLER trade_id pid` identifies a child
+for the kill demonstration. To allow a reliable kill test, the test suite sets
+`SETTLER_DELAY_MS=2000` for that one engine run.

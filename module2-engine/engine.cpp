@@ -5,10 +5,12 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <poll.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -16,6 +18,7 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #include "common/fifo_util.hpp"
 #include "order_book.hpp"
@@ -23,8 +26,10 @@
 namespace {
 
 std::atomic<bool> stopping{false};
+volatile std::sig_atomic_t child_exited = 0;
 
 void request_stop(int) { stopping = 1; }
+void note_child_exit(int) { child_exited = 1; }
 
 void set_signal_action(int signal, void (*handler)(int)) {
     struct sigaction action {};
@@ -54,7 +59,9 @@ private:
 
 class Pipeline {
 public:
-    Pipeline(int orders_fd, int trades_fd) : orders_fd_(orders_fd), trades_fd_(trades_fd) {
+    Pipeline(int orders_fd, int trades_fd, std::string settler_path, std::string log_path)
+        : orders_fd_(orders_fd), trades_fd_(trades_fd), settler_path_(std::move(settler_path)),
+          log_path_(std::move(log_path)) {
         if (sem_init(&orders_ready_, 0, 0) == -1) {
             throw std::system_error(errno, std::generic_category(), "sem_init orders");
         }
@@ -153,6 +160,11 @@ private:
         }
     }
 
+    void print_status(const std::string &line) {
+        std::lock_guard<std::mutex> lock(output_mutex_);
+        std::cout << line << std::flush;
+    }
+
     void read_orders() {
         char buffer[4096];
         std::string line;
@@ -207,14 +219,85 @@ private:
         sem_post(&trades_ready_);
     }
 
+    void reap_children() {
+        int status;
+        pid_t pid;
+        while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+            const auto child = children_.find(pid);
+            if (child == children_.end()) continue;
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+                ++settled_;
+            } else {
+                ++unsettled_;
+            }
+            children_.erase(child);
+            print_status("SETTLE " + std::to_string(settled_) + " " +
+                         std::to_string(unsettled_) + "\n");
+        }
+        if (pid == -1 && errno != ECHILD) {
+            throw std::system_error(errno, std::generic_category(), "waitpid");
+        }
+        child_exited = 0;
+    }
+
+    void start_settler(const std::string &line) {
+        int pipe_fds[2];
+        if (pipe2(pipe_fds, O_CLOEXEC) == -1) {
+            throw std::system_error(errno, std::generic_category(), "pipe2 settler");
+        }
+        const pid_t pid = fork();
+        if (pid == -1) {
+            const int error = errno;
+            close(pipe_fds[0]);
+            close(pipe_fds[1]);
+            throw std::system_error(error, std::generic_category(), "fork settler");
+        }
+        if (pid == 0) {
+            if (dup2(pipe_fds[0], STDIN_FILENO) == -1) _exit(127);
+            close(pipe_fds[0]);
+            close(pipe_fds[1]);
+            char *const arguments[] = {const_cast<char *>(settler_path_.c_str()),
+                                       const_cast<char *>(log_path_.c_str()), nullptr};
+            execv(settler_path_.c_str(), arguments);
+            _exit(127);
+        }
+
+        close(pipe_fds[0]);
+        const ssize_t written = write(pipe_fds[1], line.data(), line.size());
+        close(pipe_fds[1]);
+        const auto trade_id = std::stoull(line.substr(6));
+        children_.emplace(pid, trade_id);
+        print_status("SETTLER " + std::to_string(trade_id) + " " +
+                     std::to_string(pid) + "\n");
+        if (written != static_cast<ssize_t>(line.size())) {
+            // The child will exit unsuccessfully if it received an incomplete record.
+            kill(pid, SIGKILL);
+        }
+    }
+
     void dispatch_trades() {
         while (!failed_) {
-            wait_for(trades_ready_);
+            if (!children_.empty()) {
+                timespec deadline;
+                clock_gettime(CLOCK_REALTIME, &deadline);
+                deadline.tv_nsec += 25'000'000;
+                if (deadline.tv_nsec >= 1'000'000'000) {
+                    ++deadline.tv_sec;
+                    deadline.tv_nsec -= 1'000'000'000;
+                }
+                if (sem_timedwait(&trades_ready_, &deadline) == -1 &&
+                    errno != ETIMEDOUT && errno != EINTR) {
+                    throw std::system_error(errno, std::generic_category(), "sem_timedwait");
+                }
+            } else {
+                wait_for(trades_ready_);
+            }
+            if (child_exited || !children_.empty()) reap_children();
             std::string line;
             {
                 std::lock_guard<std::mutex> lock(trade_mutex_);
                 if (trade_lines_.empty()) {
-                    if (trades_done_ || failed_) break;
+                    if ((trades_done_ && children_.empty()) || failed_) break;
                     continue;
                 }
                 line = std::move(trade_lines_.front());
@@ -228,18 +311,26 @@ private:
             if (static_cast<std::size_t>(written) != line.size()) {
                 throw std::runtime_error("incomplete trade record");
             }
+            try {
+                start_settler(line);
+            } catch (const std::exception &error) {
+                ++unsettled_;
+                print_status("SETTLE " + std::to_string(settled_) + " " +
+                             std::to_string(unsettled_) + "\n");
+                std::cerr << "engine: settlement launch failed: " << error.what() << '\n';
+            }
         }
     }
 
     void receive(const std::string &line) {
         if (line == "HALT") {
             halted_ = true;
-            std::cout << "HALTED 1" << std::endl;
+            print_status("HALTED 1\n");
             return;
         }
         if (line == "RESUME") {
             halted_ = false;
-            std::cout << "HALTED 0" << std::endl;
+            print_status("HALTED 0\n");
             while (!pending_.empty() && !failed_) {
                 process(std::move(pending_.front()));
                 pending_.pop_front();
@@ -248,7 +339,7 @@ private:
         }
         exchange::Order order;
         if (!exchange::parse_order(line, order)) {
-            std::cout << "REJ - malformed_order" << std::endl;
+            print_status("REJ - malformed_order\n");
         } else if (halted_) {
             pending_.push_back(std::move(order));
         } else {
@@ -259,9 +350,10 @@ private:
     void process(exchange::Order order) {
         auto result = matcher_.process_order(order);
         if (!result.accepted) {
-            std::cout << "REJ " << order.id << " insufficient_balance" << std::endl;
+            print_status("REJ " + order.id + " insufficient_balance\n");
             return;
         }
+        std::ostringstream output;
         std::array<bool, exchange::trader_count> affected{};
         affected[order.trader] = true;
         for (const auto &trade : result.trades) {
@@ -271,27 +363,33 @@ private:
                 trade_lines_.push_back(line);
             }
             sem_post(&trades_ready_);
-            std::cout << line;
+            output << line;
             affected[trade.buyer] = true;
             affected[trade.seller] = true;
         }
-        std::cout << matcher_.book_line(order.stock) << '\n';
+        output << matcher_.book_line(order.stock) << '\n';
         for (int trader = 0; trader < exchange::trader_count; ++trader) {
-            if (affected[trader]) std::cout << matcher_.balance_line(trader) << '\n';
+            if (affected[trader]) output << matcher_.balance_line(trader) << '\n';
         }
-        std::cout << std::flush;
+        print_status(output.str());
     }
 
     int orders_fd_;
     int trades_fd_;
+    std::string settler_path_;
+    std::string log_path_;
     sem_t orders_ready_{};
     sem_t trades_ready_{};
     std::mutex order_mutex_;
     std::mutex trade_mutex_;
     std::mutex failure_mutex_;
+    std::mutex output_mutex_;
     std::deque<std::string> order_lines_;
     std::deque<std::string> trade_lines_;
     std::deque<exchange::Order> pending_;
+    std::map<pid_t, std::uint64_t> children_;
+    std::uint64_t settled_ = 0;
+    std::uint64_t unsettled_ = 0;
     exchange::MatchingEngine matcher_;
     std::exception_ptr failure_;
     std::atomic<bool> failed_{false};
@@ -311,12 +409,15 @@ int main(int argc, char **argv) {
         set_signal_action(SIGINT, request_stop);
         set_signal_action(SIGTERM, request_stop);
         set_signal_action(SIGPIPE, SIG_IGN);
+        set_signal_action(SIGCHLD, note_child_exit);
         exchange::FifoDirectory fifos(argc == 2 ? argv[1] : "/tmp/b17");
         fifos.prepare();
         const FifoEndpoint orders(fifos.path("orders_fifo"), O_RDONLY);
         const FifoEndpoint trades(fifos.path("trades_fifo"), O_WRONLY);
         if (!stopping) {
-            Pipeline pipeline(orders.get(), trades.get());
+            const auto settler = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "settler";
+            Pipeline pipeline(orders.get(), trades.get(), settler.string(),
+                              (fifos.path("settled.log")).string());
             pipeline.run();
         }
     } catch (const std::exception &error) {
