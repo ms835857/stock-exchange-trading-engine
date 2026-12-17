@@ -1,21 +1,14 @@
 #include "common/fifo_util.hpp"
+#include "feed_pipeline.hpp"
 
-#include <algorithm>
-#include <array>
 #include <cerrno>
 #include <csignal>
-#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
-#include <sstream>
-#include <string>
 
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -32,38 +25,12 @@ void handle_signal(int signal_number) {
     }
 }
 
-struct StockSummary {
-    int last = 0;
-    int high = 0;
-    int low = 0;
-    std::uint64_t volume = 0;
-};
-
-using MarketSummary = std::array<StockSummary, std::size(exchange::stocks)>;
-
-void write_requested_snapshot(const MarketSummary &market) {
-    if (!snapshot_requested) return;
-    snapshot_requested = 0;
-
-    const std::string temporary = "market_snapshot.txt." + std::to_string(getpid()) + ".tmp";
-    std::ofstream snapshot(temporary);
-    for (std::size_t index = 0; index < market.size(); ++index) {
-        const StockSummary &stock = market[index];
-        if (stock.volume == 0) continue;
-        snapshot << "TICK " << exchange::stocks[index] << ' ' << stock.last << ' '
-                 << stock.high << ' ' << stock.low << ' ' << stock.volume << '\n';
-    }
-    snapshot.close();
-    // Replace the previous snapshot only after the entire new one is written.
-    if (!snapshot || std::rename(temporary.c_str(), "market_snapshot.txt") == -1) {
-        std::cerr << "feed: cannot write market_snapshot.txt\n";
-        std::remove(temporary.c_str());
-    }
-}
-
 int open_fifo(const std::filesystem::path &path, int mode, const MarketSummary &market) {
     while (running) {
-        write_requested_snapshot(market);
+        if (snapshot_requested) {
+            snapshot_requested = 0;
+            write_snapshot(market);
+        }
         if (!running) break;
         const int fd = open(path.c_str(), mode | O_CLOEXEC);
         if (fd != -1 || errno != EINTR) return fd;
@@ -109,38 +76,6 @@ pid_t start_logger(const char *program, int &write_fd) {
     close(ends[0]);
     write_fd = ends[1];
     return child;
-}
-
-bool record_trade(const std::string &line, int logger_fd, MarketSummary &market) {
-    std::istringstream fields(line);
-    std::string kind, id, stock, buyer, seller, extra;
-    int price, quantity;
-    std::int64_t timestamp;
-    if (!(fields >> kind >> id >> stock >> price >> quantity >> buyer >> seller >> timestamp) ||
-        kind != "TRADE" || price <= 0 || quantity <= 0 || fields >> extra) {
-        return true;
-    }
-    const auto stock_name = std::find(std::begin(exchange::stocks), std::end(exchange::stocks), stock);
-    if (stock_name == std::end(exchange::stocks)) return true;
-
-    StockSummary &summary = market[stock_name - std::begin(exchange::stocks)];
-    summary.last = price;
-    summary.high = std::max(summary.high, price);
-    summary.low = summary.volume == 0 ? price : std::min(summary.low, price);
-    summary.volume += quantity;
-
-    const std::string update = "PRICE " + stock + ' ' + std::to_string(price) + '\n';
-    ssize_t written;
-    do {
-        written = write(logger_fd, update.data(), update.size());
-    } while (written == -1 && errno == EINTR && running);
-    if (written == -1 && errno == EINTR && !running) return true;
-    if (written == -1) {
-        std::perror("write to feed_logger");
-    } else if (written != static_cast<ssize_t>(update.size())) {
-        std::cerr << "feed: incomplete price write to feed_logger\n";
-    }
-    return written == static_cast<ssize_t>(update.size());
 }
 
 } // namespace
@@ -194,47 +129,7 @@ int main(int argc, char *argv[]) {
             return 1;
         }
 
-        int status = 0;
-        std::string pending;
-        char buffer[4096];
-        struct pollfd trades {trades_fd, POLLIN, 0};
-        constexpr int signal_check_ms = 100;
-        while (running && status == 0) {
-            write_requested_snapshot(market);
-            // Keep the wait bounded if a signal arrives just before poll().
-            const int ready = poll(&trades, 1, signal_check_ms);
-            if (!running) break;
-            if (ready == 0 || (ready == -1 && errno == EINTR)) continue;
-            if (ready == -1) {
-                std::perror("poll trades_fifo");
-                status = 1;
-                break;
-            }
-            const ssize_t count = read(trades_fd, buffer, sizeof buffer);
-            if (count == 0) {
-                if (running) std::cout << "OFFLINE\n" << std::flush;
-                break;
-            }
-            if (count < 0) {
-                if (errno == EINTR) continue;
-                std::perror("read trades_fifo");
-                status = 1;
-                break;
-            }
-
-            // FIFO reads may split a trade line or return several lines at once.
-            pending.append(buffer, static_cast<std::size_t>(count));
-            std::size_t start = 0;
-            std::size_t newline;
-            while (running && (newline = pending.find('\n', start)) != std::string::npos) {
-                if (!record_trade(pending.substr(start, newline - start), logger_fd, market)) {
-                    status = 1;
-                    break;
-                }
-                start = newline + 1;
-            }
-            pending.erase(0, start);
-        }
+        const int status = run_pipeline(trades_fd, halt_fd, logger_fd, running, snapshot_requested);
 
         close(halt_fd);
         close(trades_fd);
