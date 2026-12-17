@@ -13,3 +13,14 @@ and market data feed are separate Linux processes. See the
 Build with `make` and run with `make test` on the Member 2 branch once its
 engine files are present. The test uses Python 3 and a temporary FIFO directory.
 Use regular merge commits for pull requests to retain each member's commits.
+
+The first engine checkpoint implements FIFO input/output, price-time matching,
+cash and share reservations, and HALT/RESUME. To see the flow with real FIFOs,
+run `make test` from the repository root. The test acts as the gateway and feed
+and checks the trades and the resulting order book.
+
+Start with `read_orders` in `module2-engine/engine.cpp`. It frames FIFO input
+as lines and hands each record to the session. In
+`module2-engine/order_book.hpp`, `process_order` reserves assets and then
+consumes crossing orders, using the resting order's price for each fill.
+The `BAL` record reports available cash and shares after reservations.
