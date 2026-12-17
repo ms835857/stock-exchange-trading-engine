@@ -30,14 +30,14 @@ def wait_for_gateway_connection(path):
         time.sleep(0.01)
 
 
-def start_engine(binary, directory, env=None):
+def start_engine(binary, directory, env=None, mode="banker"):
     return subprocess.Popen(
-        [binary, directory], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+        [binary, directory, f"--deadlock={mode}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
     )
 
 
-def matching_demo(binary, directory):
-    with start_engine(binary, directory) as engine:
+def matching_demo(binary, directory, mode="banker"):
+    with start_engine(binary, directory, mode=mode) as engine:
         try:
             wait_for_fifos(directory, engine)
             gateway_fd = wait_for_gateway_connection(directory / "orders_fifo")
@@ -149,6 +149,8 @@ def main():
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory(prefix="b17-engine-") as root:
         matching_demo(binary, Path(root))
+        (Path(root) / "settled.log").unlink()
+        matching_demo(binary, Path(root), mode="detect")
         (Path(root) / "settled.log").unlink()
         stop_during_startup(binary, Path(root))
         stop_with_idle_workers(binary, Path(root))

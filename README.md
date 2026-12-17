@@ -37,3 +37,17 @@ Each trade also starts `build/settler` with a one trade pipe. The child waits
 `SETTLE settled unsettled` counts. `SETTLER trade_id pid` identifies a child
 for the kill demonstration. To allow a reliable kill test, the test suite sets
 `SETTLER_DELAY_MS=2000` for that one engine run.
+
+The settlement dispatcher accepts `--deadlock=banker` (default) or
+`--deadlock=detect` after the optional FIFO directory. Each trade requires the
+buyer's cash lock and the seller's share lock. Banker's mode grants both after
+a safety check. Detection mode may hold one lock while waiting for the other,
+then checks a wait-for graph and aborts a trade if its request closes a cycle.
+The dispatcher releases locks when the child exits and retries waiting trades.
+The engine's fixed cash-then-shares order rarely forms a cycle, so
+`test_resource_manager` includes a deliberate two-trade cycle.
+
+Run `make bench` to write `graphs/bench_deadlock.csv` and a PNG graph. It times
+10,000 resource requests for each algorithm at 4, 8, 16, 32, and 64 accounts.
+The included graph records one run on the current Linux machine. Re-run the
+benchmark on the demo machine before reporting final performance numbers.

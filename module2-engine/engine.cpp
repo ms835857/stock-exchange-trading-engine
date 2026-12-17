@@ -22,6 +22,7 @@
 
 #include "common/fifo_util.hpp"
 #include "order_book.hpp"
+#include "resource_manager.hpp"
 
 namespace {
 
@@ -59,9 +60,10 @@ private:
 
 class Pipeline {
 public:
-    Pipeline(int orders_fd, int trades_fd, std::string settler_path, std::string log_path)
+    Pipeline(int orders_fd, int trades_fd, std::string settler_path, std::string log_path,
+             exchange::DeadlockMode mode)
         : orders_fd_(orders_fd), trades_fd_(trades_fd), settler_path_(std::move(settler_path)),
-          log_path_(std::move(log_path)) {
+          log_path_(std::move(log_path)), resources_(exchange::trader_count, mode) {
         if (sem_init(&orders_ready_, 0, 0) == -1) {
             throw std::system_error(errno, std::generic_category(), "sem_init orders");
         }
@@ -225,6 +227,7 @@ private:
         while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
             const auto child = children_.find(pid);
             if (child == children_.end()) continue;
+            resources_.release(child->second);
             if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 ++settled_;
             } else {
@@ -275,9 +278,43 @@ private:
         }
     }
 
+    struct PendingTrade {
+        exchange::Trade trade;
+        std::string line;
+    };
+
+    void report_unsettled() {
+        ++unsettled_;
+        print_status("SETTLE " + std::to_string(settled_) + " " +
+                     std::to_string(unsettled_) + "\n");
+    }
+
+    void launch_ready_trades() {
+        for (auto trade = waiting_.begin(); trade != waiting_.end();) {
+            const auto decision = resources_.request(trade->trade.id,
+                                                      trade->trade.buyer, trade->trade.seller);
+            if (decision == exchange::Decision::Waiting) {
+                ++trade;
+                continue;
+            }
+            if (decision == exchange::Decision::Aborted) {
+                report_unsettled();
+            } else {
+                try {
+                    start_settler(trade->line);
+                } catch (const std::exception &error) {
+                    resources_.release(trade->trade.id);
+                    report_unsettled();
+                    std::cerr << "engine: settlement launch failed: " << error.what() << '\n';
+                }
+            }
+            trade = waiting_.erase(trade);
+        }
+    }
+
     void dispatch_trades() {
         while (!failed_) {
-            if (!children_.empty()) {
+            if (!children_.empty() || !waiting_.empty()) {
                 timespec deadline;
                 clock_gettime(CLOCK_REALTIME, &deadline);
                 deadline.tv_nsec += 25'000'000;
@@ -293,32 +330,27 @@ private:
                 wait_for(trades_ready_);
             }
             if (child_exited || !children_.empty()) reap_children();
-            std::string line;
+            launch_ready_trades();
+            PendingTrade pending;
             {
                 std::lock_guard<std::mutex> lock(trade_mutex_);
                 if (trade_lines_.empty()) {
-                    if ((trades_done_ && children_.empty()) || failed_) break;
+                    if ((trades_done_ && children_.empty() && waiting_.empty()) || failed_) break;
                     continue;
                 }
-                line = std::move(trade_lines_.front());
+                pending = std::move(trade_lines_.front());
                 trade_lines_.pop_front();
             }
             ssize_t written;
             do {
-                written = write(trades_fd_, line.data(), line.size());
+                written = write(trades_fd_, pending.line.data(), pending.line.size());
             } while (written == -1 && errno == EINTR && !failed_);
             if (written == -1) throw std::system_error(errno, std::generic_category(), "write trades_fifo");
-            if (static_cast<std::size_t>(written) != line.size()) {
+            if (static_cast<std::size_t>(written) != pending.line.size()) {
                 throw std::runtime_error("incomplete trade record");
             }
-            try {
-                start_settler(line);
-            } catch (const std::exception &error) {
-                ++unsettled_;
-                print_status("SETTLE " + std::to_string(settled_) + " " +
-                             std::to_string(unsettled_) + "\n");
-                std::cerr << "engine: settlement launch failed: " << error.what() << '\n';
-            }
+            waiting_.push_back(std::move(pending));
+            launch_ready_trades();
         }
     }
 
@@ -360,7 +392,7 @@ private:
             auto line = exchange::format_trade(trade) + '\n';
             {
                 std::lock_guard<std::mutex> lock(trade_mutex_);
-                trade_lines_.push_back(line);
+                trade_lines_.push_back({trade, line});
             }
             sem_post(&trades_ready_);
             output << line;
@@ -385,9 +417,11 @@ private:
     std::mutex failure_mutex_;
     std::mutex output_mutex_;
     std::deque<std::string> order_lines_;
-    std::deque<std::string> trade_lines_;
+    std::deque<PendingTrade> trade_lines_;
+    std::deque<PendingTrade> waiting_;
     std::deque<exchange::Order> pending_;
     std::map<pid_t, std::uint64_t> children_;
+    exchange::ResourceManager resources_;
     std::uint64_t settled_ = 0;
     std::uint64_t unsettled_ = 0;
     exchange::MatchingEngine matcher_;
@@ -401,23 +435,28 @@ private:
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc > 2) {
-        std::cerr << "Usage: engine [fifo-directory]\n";
+    if (argc > 3) {
+        std::cerr << "Usage: engine [fifo-directory] [--deadlock=banker|detect]\n";
         return 2;
+    }
+    exchange::DeadlockMode mode = exchange::DeadlockMode::Banker;
+    if (argc == 3) {
+        if (std::string(argv[2]) == "--deadlock=detect") mode = exchange::DeadlockMode::Detection;
+        else if (std::string(argv[2]) != "--deadlock=banker") return 2;
     }
     try {
         set_signal_action(SIGINT, request_stop);
         set_signal_action(SIGTERM, request_stop);
         set_signal_action(SIGPIPE, SIG_IGN);
         set_signal_action(SIGCHLD, note_child_exit);
-        exchange::FifoDirectory fifos(argc == 2 ? argv[1] : "/tmp/b17");
+        exchange::FifoDirectory fifos(argc >= 2 ? argv[1] : "/tmp/b17");
         fifos.prepare();
         const FifoEndpoint orders(fifos.path("orders_fifo"), O_RDONLY);
         const FifoEndpoint trades(fifos.path("trades_fifo"), O_WRONLY);
         if (!stopping) {
             const auto settler = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "settler";
             Pipeline pipeline(orders.get(), trades.get(), settler.string(),
-                              (fifos.path("settled.log")).string());
+                              (fifos.path("settled.log")).string(), mode);
             pipeline.run();
         }
     } catch (const std::exception &error) {

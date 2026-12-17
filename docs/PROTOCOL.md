@@ -30,3 +30,6 @@ status records include `HALTED 0/1`, `REJ id reason`,
 `BAL trader cash stock:shares,...`. An empty book side is represented by `-`.
 Settlement adds `SETTLER trade_id pid` when a child starts and
 `SETTLE settled unsettled` after a child exits.
+
+Start the engine with `engine [fifo-directory] [--deadlock=banker|detect]`.
+The default policy is Banker. Both modes emit the same FIFO and GUI records.
