@@ -24,3 +24,9 @@ as lines and hands each record to the session. In
 `module2-engine/order_book.hpp`, `process_order` reserves assets and then
 consumes crossing orders, using the resting order's price for each fill.
 The `BAL` record reports available cash and shares after reservations.
+
+The engine now runs a reader, a matcher, and a trade dispatcher as separate
+threads. The reader and dispatcher communicate through mutex protected queues
+and POSIX semaphores. The matcher owns the order book, so only one thread
+updates balances or matching state. The matcher thread uses a 1 MiB stack set
+with `pthread_attr_setstacksize`. Send SIGINT to stop an idle engine cleanly.

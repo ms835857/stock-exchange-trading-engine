@@ -96,12 +96,32 @@ def stop_during_startup(binary, directory):
         assert not list(directory.iterdir()), "engine left FIFOs behind after SIGINT"
 
 
+def stop_with_idle_workers(binary, directory):
+    with start_engine(binary, directory) as engine:
+        try:
+            wait_for_fifos(directory, engine)
+            gateway_fd = wait_for_gateway_connection(directory / "orders_fifo")
+            feed_fd = os.open(directory / "trades_fifo", os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(gateway_fd, "w") as gateway, os.fdopen(feed_fd):
+                gateway.write("ORDER T1-1 T1 ABC S 100 1\n")
+                gateway.flush()
+                time.sleep(0.1)
+                engine.send_signal(signal.SIGINT)
+                _, stderr = engine.communicate(timeout=3)
+        finally:
+            if engine.poll() is None:
+                engine.kill()
+        assert engine.returncode == 0 and not stderr, (engine.returncode, stderr)
+        assert not list(directory.iterdir()), "engine left FIFOs behind after worker shutdown"
+
+
 def main():
     binary = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory(prefix="b17-engine-") as root:
         matching_demo(binary, Path(root))
         stop_during_startup(binary, Path(root))
-    print("PASS: FIFO trade flow, matching priority, partial fills, reservations, halt/resume, cleanup")
+        stop_with_idle_workers(binary, Path(root))
+    print("PASS: FIFO trade flow, matching priority, partial fills, reservations, halt/resume, cleanup, idle worker shutdown")
 
 
 if __name__ == "__main__":
