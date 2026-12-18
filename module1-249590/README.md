@@ -3,6 +3,8 @@
 This module owns the Order Gateway and trader simulation for registration
 number 249590. The gateway prepares the three exchange FIFOs in `/tmp/b17`
 by default, while `trader_client` emits protocol-compliant sample orders.
+Forwarding mode uses a receiver-to-dispatcher queue protected by a mutex and
+condition variable.
 
 Build and run the skeleton with:
 

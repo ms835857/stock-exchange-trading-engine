@@ -6,6 +6,7 @@
 #include <array>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 
 #include "common/fifo_util.hpp"
 #include "common/protocol.hpp"
+#include "module1-249590/order_queue.hpp"
 
 namespace {
 
@@ -113,7 +115,32 @@ void stop_traders(std::vector<TraderProcess> &traders) {
     }
 }
 
-void process_order_line(const std::string &line, int orders_fd) {
+void write_order(int orders_fd, const exchange::Order &order) {
+    if (orders_fd < 0) {
+        return;
+    }
+    const std::string line = "ORDER " + order.id + " T" +
+        std::to_string(order.trader) + " " + exchange::stocks[order.stock] + " " +
+        order.side + " " + std::to_string(order.price) + " " +
+        std::to_string(order.quantity) + '\n';
+    const char *cursor = line.data();
+    std::size_t remaining = line.size();
+    while (remaining > 0) {
+        const ssize_t written = write(orders_fd, cursor, remaining);
+        if (written == -1 && errno == EINTR) {
+            continue;
+        }
+        if (written <= 0) {
+            std::cerr << "gateway: orders FIFO reader disconnected\n";
+            return;
+        }
+        cursor += written;
+        remaining -= static_cast<std::size_t>(written);
+    }
+}
+
+void process_order_line(const std::string &line, int orders_fd,
+                        member1::OrderQueue *queue) {
     exchange::Order order;
     if (!exchange::parse_order(line, order)) {
         ++rejected_orders;
@@ -122,22 +149,10 @@ void process_order_line(const std::string &line, int orders_fd) {
     }
     ++accepted_orders;
     std::cout << "ACC " << order.id << '\n' << line << '\n' << std::flush;
-    if (orders_fd >= 0) {
-        const std::string wire_line = line + '\n';
-        const char *cursor = wire_line.data();
-        std::size_t remaining = wire_line.size();
-        while (remaining > 0) {
-            const ssize_t written = write(orders_fd, cursor, remaining);
-            if (written == -1 && errno == EINTR) {
-                continue;
-            }
-            if (written <= 0) {
-                std::cerr << "gateway: orders FIFO reader disconnected\n";
-                break;
-            }
-            cursor += written;
-            remaining -= static_cast<std::size_t>(written);
-        }
+    if (queue != nullptr) {
+        queue->push(std::move(order));
+    } else {
+        write_order(orders_fd, order);
     }
 }
 
@@ -191,11 +206,21 @@ int main(int argc, char **argv) {
         }
 
         std::vector<std::string> input_buffers(traders.size());
+        member1::OrderQueue order_queue;
+        std::thread dispatcher;
+        if (forward) {
+            dispatcher = std::thread([&] {
+                exchange::Order order;
+                while (order_queue.pop(order, member1::SchedulingPolicy::FCFS)) {
+                    write_order(orders_fd, order);
+                }
+            });
+        }
 
         if (interactive && traders.empty()) {
             std::string line;
             while (running && std::getline(std::cin, line)) {
-                process_order_line(line, orders_fd);
+                process_order_line(line, orders_fd, forward ? &order_queue : nullptr);
                 print_stats_if_due();
             }
         }
@@ -218,7 +243,8 @@ int main(int argc, char **argv) {
                     input_buffers[index] += buffer;
                     std::size_t newline = 0;
                     while ((newline = input_buffers[index].find('\n')) != std::string::npos) {
-                        process_order_line(input_buffers[index].substr(0, newline), orders_fd);
+                        process_order_line(input_buffers[index].substr(0, newline), orders_fd,
+                                           forward ? &order_queue : nullptr);
                         input_buffers[index].erase(0, newline + 1);
                     }
                 }
@@ -238,6 +264,10 @@ int main(int argc, char **argv) {
         }
 
         if (orders_fd >= 0) {
+            order_queue.stop();
+            if (dispatcher.joinable()) {
+                dispatcher.join();
+            }
             close(orders_fd);
         }
 
