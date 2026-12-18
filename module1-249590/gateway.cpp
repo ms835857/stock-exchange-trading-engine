@@ -58,6 +58,9 @@ std::filesystem::path parse_directory(int argc, char **argv) {
         if (argument == "--forward") {
             continue;
         }
+        if (argument == "--rr") {
+            continue;
+        }
         if (argument == "--directory" && index + 1 < argc) {
             directory = argv[++index];
             continue;
@@ -173,10 +176,12 @@ int main(int argc, char **argv) {
         bool spawn_traders = false;
         bool interactive = false;
         bool forward = false;
+        bool round_robin = false;
         for (int index = 1; index < argc; ++index) {
             spawn_traders = spawn_traders || std::string(argv[index]) == "--spawn-traders";
             interactive = interactive || std::string(argv[index]) == "--interactive";
             forward = forward || std::string(argv[index]) == "--forward";
+            round_robin = round_robin || std::string(argv[index]) == "--rr";
         }
         std::signal(SIGPIPE, SIG_IGN);
         std::signal(SIGINT, handle_sigint);
@@ -209,9 +214,11 @@ int main(int argc, char **argv) {
         member1::OrderQueue order_queue;
         std::thread dispatcher;
         if (forward) {
+            const auto policy = round_robin ? member1::SchedulingPolicy::RoundRobin
+                                            : member1::SchedulingPolicy::FCFS;
             dispatcher = std::thread([&] {
                 exchange::Order order;
-                while (order_queue.pop(order, member1::SchedulingPolicy::FCFS)) {
+                while (order_queue.pop(order, policy)) {
                     write_order(orders_fd, order);
                 }
             });
