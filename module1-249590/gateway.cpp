@@ -45,6 +45,9 @@ std::filesystem::path parse_directory(int argc, char **argv) {
         if (argument == "--interactive") {
             continue;
         }
+        if (argument == "--forward") {
+            continue;
+        }
         if (argument == "--directory" && index + 1 < argc) {
             directory = argv[++index];
             continue;
@@ -102,13 +105,30 @@ void stop_traders(std::vector<TraderProcess> &traders) {
     }
 }
 
-void process_order_line(const std::string &line) {
+void process_order_line(const std::string &line, int orders_fd) {
     exchange::Order order;
     if (!exchange::parse_order(line, order)) {
         std::cout << "REJ ? INVALID_ORDER\n" << std::flush;
         return;
     }
     std::cout << "ACC " << order.id << '\n' << line << '\n' << std::flush;
+    if (orders_fd >= 0) {
+        const std::string wire_line = line + '\n';
+        const char *cursor = wire_line.data();
+        std::size_t remaining = wire_line.size();
+        while (remaining > 0) {
+            const ssize_t written = write(orders_fd, cursor, remaining);
+            if (written == -1 && errno == EINTR) {
+                continue;
+            }
+            if (written <= 0) {
+                std::cerr << "gateway: orders FIFO reader disconnected\n";
+                break;
+            }
+            cursor += written;
+            remaining -= static_cast<std::size_t>(written);
+        }
+    }
 }
 
 } // namespace
@@ -118,15 +138,26 @@ int main(int argc, char **argv) {
         const auto directory = parse_directory(argc, argv);
         bool spawn_traders = false;
         bool interactive = false;
+        bool forward = false;
         for (int index = 1; index < argc; ++index) {
             spawn_traders = spawn_traders || std::string(argv[index]) == "--spawn-traders";
             interactive = interactive || std::string(argv[index]) == "--interactive";
+            forward = forward || std::string(argv[index]) == "--forward";
         }
         std::signal(SIGPIPE, SIG_IGN);
         std::signal(SIGINT, handle_sigint);
 
         exchange::FifoDirectory fifos(directory);
         fifos.prepare();
+
+        int orders_fd = -1;
+        if (forward) {
+            orders_fd = open(fifos.path("orders_fifo").c_str(), O_WRONLY | O_NONBLOCK);
+            if (orders_fd == -1) {
+                throw std::system_error(errno, std::generic_category(),
+                                        "open orders_fifo for writing");
+            }
+        }
 
         std::cout << "GATEWAY_READY " << directory << '\n';
         std::cout << "Press Ctrl-C to shut down.\n";
@@ -143,7 +174,7 @@ int main(int argc, char **argv) {
         if (interactive && traders.empty()) {
             std::string line;
             while (running && std::getline(std::cin, line)) {
-                process_order_line(line);
+                process_order_line(line, orders_fd);
             }
         }
 
@@ -164,7 +195,7 @@ int main(int argc, char **argv) {
                     input_buffers[index] += buffer;
                     std::size_t newline = 0;
                     while ((newline = input_buffers[index].find('\n')) != std::string::npos) {
-                        process_order_line(input_buffers[index].substr(0, newline));
+                        process_order_line(input_buffers[index].substr(0, newline), orders_fd);
                         input_buffers[index].erase(0, newline + 1);
                     }
                 }
@@ -180,6 +211,10 @@ int main(int argc, char **argv) {
             while (running) {
                 pause();
             }
+        }
+
+        if (orders_fd >= 0) {
+            close(orders_fd);
         }
 
         std::cout << "GATEWAY_STOPPED\n";

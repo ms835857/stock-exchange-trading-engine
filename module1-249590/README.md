@@ -18,6 +18,10 @@ make
 
 # Read manual orders from standard input
 printf 'ORDER T0-manual T0 ABC B 100 2\n' | ./gateway --directory /tmp/b17 --interactive
+
+# Forward accepted orders to a reader such as the matching engine
+cat /tmp/b17/orders_fifo &
+printf 'ORDER T0-manual T0 ABC B 100 2\n' | ./gateway --directory /tmp/b17 --interactive --forward
 ```
 
 Use `Ctrl-C` to stop the process. The FIFO directory is removed only for
