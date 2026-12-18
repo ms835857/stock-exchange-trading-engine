@@ -110,3 +110,27 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_setpriority(void)
+{
+  int pid, priority;
+  struct proc *p;
+  extern struct proc proc[NPROC];
+
+  argint(0, &pid);
+  argint(1, &priority);
+  if (pid <= 0 || priority < 1 || priority > 9)
+    return -1;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state != UNUSED && p->pid == pid) {
+      p->priority = priority;
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
