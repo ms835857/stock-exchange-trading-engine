@@ -12,6 +12,9 @@ make
 
 ./trader_client T1
 ./trader_client T2 --volatile
+
+# Start three trader children and relay their pipe output
+./gateway --directory /tmp/b17 --spawn-traders
 ```
 
 Use `Ctrl-C` to stop the process. The FIFO directory is removed only for

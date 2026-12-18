@@ -3,10 +3,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <array>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include "common/fifo_util.hpp"
@@ -33,6 +38,9 @@ std::filesystem::path parse_directory(int argc, char **argv) {
             print_usage(argv[0]);
             std::exit(EXIT_SUCCESS);
         }
+        if (argument == "--spawn-traders") {
+            continue;
+        }
         if (argument == "--directory" && index + 1 < argc) {
             directory = argv[++index];
             continue;
@@ -42,11 +50,63 @@ std::filesystem::path parse_directory(int argc, char **argv) {
     return directory;
 }
 
+struct TraderProcess {
+    pid_t pid = -1;
+    int output_fd = -1;
+};
+
+TraderProcess start_trader(const std::string &program, const std::string &trader_id) {
+    int pipe_fds[2]{};
+    if (pipe(pipe_fds) == -1) {
+        throw std::system_error(errno, std::generic_category(), "pipe");
+    }
+
+    const pid_t child = fork();
+    if (child == -1) {
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        throw std::system_error(errno, std::generic_category(), "fork");
+    }
+
+    if (child == 0) {
+        close(pipe_fds[0]);
+        if (dup2(pipe_fds[1], STDOUT_FILENO) == -1) {
+            _exit(127);
+        }
+        close(pipe_fds[1]);
+        execl(program.c_str(), program.c_str(), trader_id.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+
+    close(pipe_fds[1]);
+    return {child, pipe_fds[0]};
+}
+
+void stop_traders(std::vector<TraderProcess> &traders) {
+    for (const auto &trader : traders) {
+        if (trader.pid > 0) {
+            kill(trader.pid, SIGTERM);
+        }
+    }
+    for (auto &trader : traders) {
+        if (trader.pid > 0) {
+            waitpid(trader.pid, nullptr, 0);
+        }
+        if (trader.output_fd >= 0) {
+            close(trader.output_fd);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     try {
         const auto directory = parse_directory(argc, argv);
+        bool spawn_traders = false;
+        for (int index = 1; index < argc; ++index) {
+            spawn_traders = spawn_traders || std::string(argv[index]) == "--spawn-traders";
+        }
         std::signal(SIGPIPE, SIG_IGN);
         std::signal(SIGINT, handle_sigint);
 
@@ -56,8 +116,41 @@ int main(int argc, char **argv) {
         std::cout << "GATEWAY_READY " << directory << '\n';
         std::cout << "Press Ctrl-C to shut down.\n";
 
-        while (running) {
-            pause();
+        std::vector<TraderProcess> traders;
+        if (spawn_traders) {
+            for (int trader = 1; trader <= 3; ++trader) {
+                traders.push_back(start_trader("./trader_client", "T" + std::to_string(trader)));
+            }
+        }
+
+        while (running && !traders.empty()) {
+            std::array<struct pollfd, 3> poll_fds{};
+            for (std::size_t index = 0; index < traders.size(); ++index) {
+                poll_fds[index] = {traders[index].output_fd, POLLIN, 0};
+            }
+            poll(poll_fds.data(), traders.size(), 200);
+            for (std::size_t index = 0; index < traders.size(); ++index) {
+                if ((poll_fds[index].revents & POLLIN) == 0) {
+                    continue;
+                }
+                char buffer[256]{};
+                const ssize_t count = read(traders[index].output_fd, buffer, sizeof(buffer) - 1);
+                if (count > 0) {
+                    buffer[count] = '\0';
+                    std::cout << buffer << std::flush;
+                }
+            }
+            for (const auto &trader : traders) {
+                waitpid(trader.pid, nullptr, WNOHANG);
+            }
+        }
+
+        if (!traders.empty()) {
+            stop_traders(traders);
+        } else {
+            while (running) {
+                pause();
+            }
         }
 
         std::cout << "GATEWAY_STOPPED\n";
