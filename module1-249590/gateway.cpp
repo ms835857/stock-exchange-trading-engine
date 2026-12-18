@@ -42,6 +42,9 @@ std::filesystem::path parse_directory(int argc, char **argv) {
         if (argument == "--spawn-traders") {
             continue;
         }
+        if (argument == "--interactive") {
+            continue;
+        }
         if (argument == "--directory" && index + 1 < argc) {
             directory = argv[++index];
             continue;
@@ -114,8 +117,10 @@ int main(int argc, char **argv) {
     try {
         const auto directory = parse_directory(argc, argv);
         bool spawn_traders = false;
+        bool interactive = false;
         for (int index = 1; index < argc; ++index) {
             spawn_traders = spawn_traders || std::string(argv[index]) == "--spawn-traders";
+            interactive = interactive || std::string(argv[index]) == "--interactive";
         }
         std::signal(SIGPIPE, SIG_IGN);
         std::signal(SIGINT, handle_sigint);
@@ -134,6 +139,13 @@ int main(int argc, char **argv) {
         }
 
         std::vector<std::string> input_buffers(traders.size());
+
+        if (interactive && traders.empty()) {
+            std::string line;
+            while (running && std::getline(std::cin, line)) {
+                process_order_line(line);
+            }
+        }
 
         while (running && !traders.empty()) {
             std::array<struct pollfd, 3> poll_fds{};
@@ -164,7 +176,7 @@ int main(int argc, char **argv) {
 
         if (!traders.empty()) {
             stop_traders(traders);
-        } else {
+        } else if (!interactive) {
             while (running) {
                 pause();
             }

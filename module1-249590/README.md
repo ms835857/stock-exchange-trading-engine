@@ -15,6 +15,9 @@ make
 
 # Start three trader children and relay their pipe output
 ./gateway --directory /tmp/b17 --spawn-traders
+
+# Read manual orders from standard input
+printf 'ORDER T0-manual T0 ABC B 100 2\n' | ./gateway --directory /tmp/b17 --interactive
 ```
 
 Use `Ctrl-C` to stop the process. The FIFO directory is removed only for
