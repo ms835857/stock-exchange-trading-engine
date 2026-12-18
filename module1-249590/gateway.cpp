@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "common/fifo_util.hpp"
+#include "common/protocol.hpp"
 
 namespace {
 
@@ -98,6 +99,15 @@ void stop_traders(std::vector<TraderProcess> &traders) {
     }
 }
 
+void process_order_line(const std::string &line) {
+    exchange::Order order;
+    if (!exchange::parse_order(line, order)) {
+        std::cout << "REJ ? INVALID_ORDER\n" << std::flush;
+        return;
+    }
+    std::cout << "ACC " << order.id << '\n' << line << '\n' << std::flush;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -123,6 +133,8 @@ int main(int argc, char **argv) {
             }
         }
 
+        std::vector<std::string> input_buffers(traders.size());
+
         while (running && !traders.empty()) {
             std::array<struct pollfd, 3> poll_fds{};
             for (std::size_t index = 0; index < traders.size(); ++index) {
@@ -137,7 +149,12 @@ int main(int argc, char **argv) {
                 const ssize_t count = read(traders[index].output_fd, buffer, sizeof(buffer) - 1);
                 if (count > 0) {
                     buffer[count] = '\0';
-                    std::cout << buffer << std::flush;
+                    input_buffers[index] += buffer;
+                    std::size_t newline = 0;
+                    while ((newline = input_buffers[index].find('\n')) != std::string::npos) {
+                        process_order_line(input_buffers[index].substr(0, newline));
+                        input_buffers[index].erase(0, newline + 1);
+                    }
                 }
             }
             for (const auto &trader : traders) {
