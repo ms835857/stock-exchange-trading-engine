@@ -20,9 +20,17 @@
 namespace {
 
 volatile std::sig_atomic_t running = 1;
+volatile std::sig_atomic_t stats_due = 0;
+volatile std::sig_atomic_t accepted_orders = 0;
+volatile std::sig_atomic_t rejected_orders = 0;
 
 void handle_sigint(int) {
     running = 0;
+}
+
+void handle_sigalrm(int) {
+    stats_due = 1;
+    alarm(1);
 }
 
 void print_usage(const char *program) {
@@ -108,9 +116,11 @@ void stop_traders(std::vector<TraderProcess> &traders) {
 void process_order_line(const std::string &line, int orders_fd) {
     exchange::Order order;
     if (!exchange::parse_order(line, order)) {
+        ++rejected_orders;
         std::cout << "REJ ? INVALID_ORDER\n" << std::flush;
         return;
     }
+    ++accepted_orders;
     std::cout << "ACC " << order.id << '\n' << line << '\n' << std::flush;
     if (orders_fd >= 0) {
         const std::string wire_line = line + '\n';
@@ -131,6 +141,15 @@ void process_order_line(const std::string &line, int orders_fd) {
     }
 }
 
+void print_stats_if_due() {
+    if (!stats_due) {
+        return;
+    }
+    stats_due = 0;
+    std::cout << "STAT 0 0 " << accepted_orders << ' ' << rejected_orders << '\n'
+              << std::flush;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -146,6 +165,8 @@ int main(int argc, char **argv) {
         }
         std::signal(SIGPIPE, SIG_IGN);
         std::signal(SIGINT, handle_sigint);
+        std::signal(SIGALRM, handle_sigalrm);
+        alarm(1);
 
         exchange::FifoDirectory fifos(directory);
         fifos.prepare();
@@ -175,6 +196,7 @@ int main(int argc, char **argv) {
             std::string line;
             while (running && std::getline(std::cin, line)) {
                 process_order_line(line, orders_fd);
+                print_stats_if_due();
             }
         }
 
@@ -184,6 +206,7 @@ int main(int argc, char **argv) {
                 poll_fds[index] = {traders[index].output_fd, POLLIN, 0};
             }
             poll(poll_fds.data(), traders.size(), 200);
+            print_stats_if_due();
             for (std::size_t index = 0; index < traders.size(); ++index) {
                 if ((poll_fds[index].revents & POLLIN) == 0) {
                     continue;
@@ -210,6 +233,7 @@ int main(int argc, char **argv) {
         } else if (!interactive) {
             while (running) {
                 pause();
+                print_stats_if_due();
             }
         }
 
