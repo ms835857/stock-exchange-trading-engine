@@ -75,7 +75,8 @@ struct TraderProcess {
     int output_fd = -1;
 };
 
-TraderProcess start_trader(const std::string &program, const std::string &trader_id) {
+TraderProcess start_trader(const std::string &program, const std::string &trader_id,
+                           pid_t group_id) {
     int pipe_fds[2]{};
     if (pipe(pipe_fds) == -1) {
         throw std::system_error(errno, std::generic_category(), "pipe");
@@ -90,6 +91,9 @@ TraderProcess start_trader(const std::string &program, const std::string &trader
 
     if (child == 0) {
         close(pipe_fds[0]);
+        if (setpgid(0, group_id > 0 ? group_id : 0) == -1) {
+            _exit(127);
+        }
         if (dup2(pipe_fds[1], STDOUT_FILENO) == -1) {
             _exit(127);
         }
@@ -99,14 +103,14 @@ TraderProcess start_trader(const std::string &program, const std::string &trader
     }
 
     close(pipe_fds[1]);
+    const pid_t target_group = group_id > 0 ? group_id : child;
+    setpgid(child, target_group);
     return {child, pipe_fds[0]};
 }
 
-void stop_traders(std::vector<TraderProcess> &traders) {
-    for (const auto &trader : traders) {
-        if (trader.pid > 0) {
-            kill(trader.pid, SIGTERM);
-        }
+void stop_traders(std::vector<TraderProcess> &traders, pid_t group_id) {
+    if (group_id > 0) {
+        killpg(group_id, SIGTERM);
     }
     for (auto &trader : traders) {
         if (trader.pid > 0) {
@@ -204,9 +208,14 @@ int main(int argc, char **argv) {
         std::cout << "Press Ctrl-C to shut down.\n";
 
         std::vector<TraderProcess> traders;
+        pid_t trader_group_id = -1;
         if (spawn_traders) {
             for (int trader = 1; trader <= 3; ++trader) {
-                traders.push_back(start_trader("./trader_client", "T" + std::to_string(trader)));
+                traders.push_back(start_trader("./trader_client", "T" + std::to_string(trader),
+                                               trader_group_id));
+                if (trader_group_id < 0) {
+                    trader_group_id = traders.back().pid;
+                }
             }
         }
 
@@ -262,7 +271,7 @@ int main(int argc, char **argv) {
         }
 
         if (!traders.empty()) {
-            stop_traders(traders);
+            stop_traders(traders, trader_group_id);
         } else if (!interactive) {
             while (running) {
                 pause();
