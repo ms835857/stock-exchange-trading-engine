@@ -1,0 +1,286 @@
+From 0efcc1613eb95061f3a036e1b079cb4a690d0f47 Mon Sep 17 00:00:00 2001
+From: ms835857 <ms835857@gmail.com>
+Date: Fri, 18 Dec 2026 12:55:45 +0500
+Subject: [PATCH] xv6-m2: add setpriority syscall and priority scheduler
+
+---
+ xv6/Makefile         |  3 ++-
+ xv6/kernel/proc.c    | 40 ++++++++++++++++++-------------
+ xv6/kernel/proc.h    |  1 +
+ xv6/kernel/syscall.c |  2 ++
+ xv6/kernel/syscall.h |  1 +
+ xv6/kernel/sysproc.c | 24 +++++++++++++++++++
+ xv6/user/priotest.c  | 57 ++++++++++++++++++++++++++++++++++++++++++++
+ xv6/user/user.h      |  1 +
+ xv6/user/usys.pl     |  1 +
+ 9 files changed, 112 insertions(+), 18 deletions(-)
+ create mode 100644 xv6/user/priotest.c
+
+diff --git a/xv6/Makefile b/xv6/Makefile
+index a26f3db..e6920b6 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -61,7 +61,7 @@ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+ 
+ # Deterministic builds.
+-DETFLAGS = -ffile-prefix-map=$(CURDIR)=.
++DETFLAGS = -ffile-prefix-map="$(CURDIR)"=.
+ 
+ CFLAGS = -Wall -Werror -Wno-unknown-attributes -O -fno-omit-frame-pointer -ggdb -gdwarf-2
+ CFLAGS += $(DETFLAGS)
+@@ -151,6 +151,7 @@ UPROGS=\
+ 	$U/_forphan\
+ 	$U/_dorphan\
+ 	$U/_sync\
++	$U/_priotest\
+ 
+ fs.img: mkfs/mkfs README $(UPROGS)
+ 	mkfs/mkfs fs.img README $(UPROGS)
+diff --git a/xv6/kernel/proc.c b/xv6/kernel/proc.c
+index 31f23a3..900709c 100644
+--- a/xv6/kernel/proc.c
++++ b/xv6/kernel/proc.c
+@@ -124,6 +124,7 @@ allocproc(void)
+ found:
+   p->pid = allocpid();
+   p->state = USED;
++  p->priority = 5;
+ 
+   // Allocate a trapframe page.
+   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
+@@ -163,6 +164,7 @@ freeproc(struct proc *p)
+   p->pagetable = 0;
+   p->sz = 0;
+   p->pid = 0;
++  p->priority = 0;
+   p->name[0] = 0;
+   p->chan = 0;
+   p->killed = 0;
+@@ -274,6 +276,7 @@ kfork(void)
+     return -1;
+   }
+   np->sz = p->sz;
++  np->priority = p->priority;
+ 
+   // copy saved user registers.
+   *(np->trapframe) = *(p->trapframe);
+@@ -429,6 +432,7 @@ void
+ scheduler(void)
+ {
+   struct proc *p;
++  struct proc *best;
+   struct cpu *c = mycpu();
+ 
+   c->proc = 0;
+@@ -441,31 +445,33 @@ scheduler(void)
+     intr_on();
+     intr_off();
+ 
+-    int found = 0;
++    int best_priority = 0;
++    best = 0;
+     for (p = proc; p < &proc[NPROC]; p++) {
+       acquire(&p->lock);
+-      if (p->state == RUNNABLE) {
+-        // Switch to chosen process.  It is the process's job
+-        // to release its lock and then reacquire it
+-        // before jumping back to us.
+-        p->state = RUNNING;
+-        c->proc = p;
+-        swtch(&c->context, &p->context);
+-
+-        // Don't re-enable interrupts on release.
+-        mycpu()->intena = 0;
+-
+-        // Process is done running for now.
+-        // It should have changed its p->state before coming back.
+-        c->proc = 0;
+-        found = 1;
++      if (p->state == RUNNABLE && p->priority > best_priority) {
++        best = p;
++        best_priority = p->priority;
+       }
+       release(&p->lock);
+     }
+-    if (found == 0) {
++    if (best == 0) {
+       // nothing to run; stop running on this core until an interrupt.
+       asm volatile("wfi");
++      continue;
++    }
++
++    // Another CPU may have chosen best after the scan. Recheck under its lock.
++    acquire(&best->lock);
++    if (best->state == RUNNABLE && best->priority == best_priority) {
++      // The process releases and reacquires its lock around the context switch.
++      best->state = RUNNING;
++      c->proc = best;
++      swtch(&c->context, &best->context);
++      mycpu()->intena = 0;
++      c->proc = 0;
+     }
++    release(&best->lock);
+   }
+ }
+ 
+diff --git a/xv6/kernel/proc.h b/xv6/kernel/proc.h
+index 5603697..242f63e 100644
+--- a/xv6/kernel/proc.h
++++ b/xv6/kernel/proc.h
+@@ -88,6 +88,7 @@ struct proc {
+   int killed;           // If non-zero, have been killed
+   int xstate;           // Exit status to be returned to parent's wait
+   int pid;              // Process ID
++  int priority;         // Scheduling priority, 1 (low) through 9 (high)
+ 
+   // wait_lock must be held when using this:
+   struct proc *parent; // Parent process
+diff --git a/xv6/kernel/syscall.c b/xv6/kernel/syscall.c
+index 1800f20..6afbde8 100644
+--- a/xv6/kernel/syscall.c
++++ b/xv6/kernel/syscall.c
+@@ -103,6 +103,7 @@ extern uint64 sys_link(void);
+ extern uint64 sys_mkdir(void);
+ extern uint64 sys_close(void);
+ extern uint64 sys_sync(void);
++extern uint64 sys_setpriority(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -130,6 +131,7 @@ static uint64 (*syscalls[])(void) = {
+   [SYS_mkdir]   = sys_mkdir,
+   [SYS_close]   = sys_close,
+   [SYS_sync]    = sys_sync,
++  [SYS_setpriority] = sys_setpriority,
+   // clang-format on
+ };
+ 
+diff --git a/xv6/kernel/syscall.h b/xv6/kernel/syscall.h
+index 5a4a39f..78b0daf 100644
+--- a/xv6/kernel/syscall.h
++++ b/xv6/kernel/syscall.h
+@@ -21,3 +21,4 @@
+ #define SYS_mkdir  20
+ #define SYS_close  21
+ #define SYS_sync   22
++#define SYS_setpriority 24
+diff --git a/xv6/kernel/sysproc.c b/xv6/kernel/sysproc.c
+index cd25557..0a5e45a 100644
+--- a/xv6/kernel/sysproc.c
++++ b/xv6/kernel/sysproc.c
+@@ -110,3 +110,27 @@ sys_uptime(void)
+   release(&tickslock);
+   return xticks;
+ }
++
++uint64
++sys_setpriority(void)
++{
++  int pid, priority;
++  struct proc *p;
++  extern struct proc proc[NPROC];
++
++  argint(0, &pid);
++  argint(1, &priority);
++  if (pid <= 0 || priority < 1 || priority > 9)
++    return -1;
++
++  for (p = proc; p < &proc[NPROC]; p++) {
++    acquire(&p->lock);
++    if (p->state != UNUSED && p->pid == pid) {
++      p->priority = priority;
++      release(&p->lock);
++      return 0;
++    }
++    release(&p->lock);
++  }
++  return -1;
++}
+diff --git a/xv6/user/priotest.c b/xv6/user/priotest.c
+new file mode 100644
+index 0000000..424b092
+--- /dev/null
++++ b/xv6/user/priotest.c
+@@ -0,0 +1,57 @@
++#include "kernel/types.h"
++#include "user/user.h"
++
++int
++main(void)
++{
++  int gate[2];
++  int priorities[3] = {1, 5, 9};
++  int i, status;
++  char token = 'x';
++
++  if (setpriority(-1, 5) != -1 ||
++      setpriority(getpid(), 0) != -1 ||
++      setpriority(getpid(), 10) != -1 ||
++      setpriority(999999, 5) != -1) {
++    printf("priotest: invalid request accepted\n");
++    exit(1);
++  }
++  if (pipe(gate) < 0) {
++    printf("priotest: pipe failed\n");
++    exit(1);
++  }
++
++  for (i = 0; i < 3; i++) {
++    int pid = fork();
++    if (pid < 0) {
++      printf("priotest: fork failed\n");
++      exit(1);
++    }
++    if (pid == 0) {
++      close(gate[1]);
++      if (read(gate[0], &token, 1) != 1) exit(1);
++      volatile int work;
++      for (work = 0; work < 2000000; work++) {}
++      printf("priotest: priority %d pid %d finished\n", priorities[i], getpid());
++      exit(0);
++    }
++    if (setpriority(pid, priorities[i]) != 0) {
++      printf("priotest: setpriority failed for pid %d\n", pid);
++      exit(1);
++    }
++  }
++
++  close(gate[0]);
++  for (i = 0; i < 3; i++) {
++    if (write(gate[1], &token, 1) != 1) exit(1);
++  }
++  close(gate[1]);
++  for (i = 0; i < 3; i++) {
++    if (wait(&status) < 0 || status != 0) {
++      printf("priotest: child failed\n");
++      exit(1);
++    }
++  }
++  printf("priotest: PASS\n");
++  exit(0);
++}
+diff --git a/xv6/user/user.h b/xv6/user/user.h
+index 29aad59..0503304 100644
+--- a/xv6/user/user.h
++++ b/xv6/user/user.h
+@@ -25,6 +25,7 @@ char *sys_sbrk(int, int);
+ int pause(int);
+ int uptime(void);
+ int sync(void);
++int setpriority(int pid, int priority);
+ 
+ // ulib.c
+ int stat(const char *, struct stat *);
+diff --git a/xv6/user/usys.pl b/xv6/user/usys.pl
+index 4d054e8..c3e6bf9 100644
+--- a/xv6/user/usys.pl
++++ b/xv6/user/usys.pl
+@@ -43,3 +43,4 @@ entry("sbrk");
+ entry("pause");
+ entry("uptime");
+ entry("sync");
++entry("setpriority");
+-- 
+2.43.0
+

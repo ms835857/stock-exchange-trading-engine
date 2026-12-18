@@ -70,3 +70,11 @@ in commit `fe7728d55c9094d1f585503714c399840e9ae701` with the exact message
 The last upstream system call is `SYS_sync` at 22. The reserved slots are
 Member 1 `getsyscalls` = 23, Member 2 `setpriority` = 24, and Member 3
 `getlifetime` = 25. Members should use these slots in their own branches.
+
+Member 2's `setpriority(pid, priority)` uses syscall 24. Priorities range from
+1 through 9, with 5 as the default. Forked children inherit their parent's
+priority. On a Linux machine with the RISC-V cross compiler and QEMU installed,
+run `make -C xv6 qemu CPUS=1` and type `priotest` at the xv6 shell. It checks
+invalid arguments and runs three CPU-bound children at priorities 9, 5, and 1.
+The single-CPU setting makes their observed finish order easier to explain.
+The Member 2 patch is `patches/member2.patch`, based on commit `fe7728d`.
