@@ -57,6 +57,13 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+#ifdef HAS_MARKET_PANEL
+    const QFileInfo pageCacheProgram(feedProgram.absolutePath() + QStringLiteral("/page_cache"));
+    if (!pageCacheProgram.isFile() || !pageCacheProgram.isExecutable()) {
+        std::fprintf(stderr, "Executable unavailable: %s\n", qPrintable(pageCacheProgram.filePath()));
+        return 2;
+    }
+#endif
 
     QTemporaryDir exchangeDirectory;
     if (!exchangeDirectory.isValid()) {
@@ -82,6 +89,9 @@ int main(int argc, char **argv) {
     }
 
     QProcess gateway, engine, feed;
+#ifdef HAS_MARKET_PANEL
+    QProcess pageCache;
+#endif
     const std::array<QProcess *, 3> processes{&gateway, &engine, &feed};
     gateway.setWorkingDirectory(gatewayProgram.absolutePath());
     engine.setWorkingDirectory(directory);
@@ -92,7 +102,7 @@ int main(int argc, char **argv) {
     tabs->addTab(new OrdersPanel(&gateway, tabs), QObject::tr("Orders"));
     tabs->addTab(new BookPanel(&engine, tabs), QObject::tr("Order Book"));
 #ifdef HAS_MARKET_PANEL
-    tabs->addTab(new MarketPanel(&feed, nullptr, tabs), QObject::tr("Market"));
+    tabs->addTab(new MarketPanel(&feed, &pageCache, tabs), QObject::tr("Market"));
 #else
     tabs->addTab(new QLabel(QObject::tr("Market panel source is unavailable in this checkout."), tabs),
                  QObject::tr("Market"));
@@ -117,6 +127,12 @@ int main(int argc, char **argv) {
             return;
         }
         stopping = true;
+#ifdef HAS_MARKET_PANEL
+        if (pageCache.state() != QProcess::NotRunning) {
+            pageCache.kill();
+            pageCache.waitForFinished(1000);
+        }
+#endif
         for (auto *process : processes) {
             interruptProcess(*process);
         }
@@ -174,6 +190,9 @@ int main(int argc, char **argv) {
         feed.start(feedProgram.absoluteFilePath(), {directory});
         gateway.start(gatewayProgram.absoluteFilePath(),
                       {"--directory", directory, "--interactive", "--spawn-traders", "--forward"});
+#ifdef HAS_MARKET_PANEL
+        pageCache.start(pageCacheProgram.absoluteFilePath(), QStringList{});
+#endif
     });
     const int result = app.exec();
     interruptNotifier.setEnabled(false);
