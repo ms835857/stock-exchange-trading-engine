@@ -45,3 +45,4 @@ entry("uptime");
 entry("sync");
 entry("getsyscalls");
 entry("setpriority");
+entry("getlifetime");

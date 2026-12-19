@@ -110,6 +110,13 @@ static struct proc *
 allocproc(void)
 {
   struct proc *p;
+  uint start_ticks;
+
+  // The timer holds tickslock while wakeup() takes process locks.
+  // Sample ticks before taking a process lock to keep that lock order.
+  acquire(&tickslock);
+  start_ticks = ticks;
+  release(&tickslock);
 
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
@@ -123,6 +130,7 @@ allocproc(void)
 
 found:
   p->pid = allocpid();
+  p->start_ticks = start_ticks;
   p->syscall_count = 0;
   p->state = USED;
   p->priority = 5;
@@ -165,6 +173,7 @@ freeproc(struct proc *p)
   p->pagetable = 0;
   p->sz = 0;
   p->pid = 0;
+  p->start_ticks = 0;
   p->priority = 0;
   p->name[0] = 0;
   p->chan = 0;

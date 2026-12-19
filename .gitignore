@@ -8,3 +8,8 @@ build/
 moc_*
 ui_*
 settled.log
+module1-249590/gateway
+module1-249590/trader_client
+module1-249590/orders_panel_demo
+__pycache__/
+*.pyc

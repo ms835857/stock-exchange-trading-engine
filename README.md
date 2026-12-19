@@ -4,15 +4,28 @@ Group B17 operating systems lab project. The order gateway, matching engine,
 and market data feed are separate Linux processes. See the
 [FIFO protocol](docs/PROTOCOL.md) for the interface between them.
 
+The three member modules and xv6 system calls are integrated on `main`.
+For prerequisites, every feature, step-by-step GUI use, tests, benchmarks,
+xv6 commands, and troubleshooting, read the [complete user guide](docs/USER_GUIDE.md).
+The [final group report](report/FINAL_REPORT.md) records architecture and results.
+
+On native Linux with Qt 5 development headers installed:
+
+```bash
+make -f app/exchange_gui.mk exchange-gui
+./build/exchange_gui ./module1-249590/gateway ./build/engine ./build/feed
+```
+
 | Member | Feature branch | Module |
 | --- | --- | --- |
 | 1 | `member1/gateway` | Order gateway and trader simulator |
 | 2 | `member2/engine` | Matching engine and settlement manager |
 | 3 | `member3/feed` | Market data feed |
 
-Build with `make` and run with `make test` on the Member 2 branch once its
-engine files are present. The test uses Python 3 and a temporary FIFO directory.
-Use regular merge commits for pull requests to retain each member's commits.
+Run `make test` for Engine and resource-manager checks. Run
+`python3 extra-feature/test_circuit_breaker.py --engine build/engine --gateway module1-249590/gateway --feed build/feed`
+for the full Linux FIFO chain. The test uses temporary FIFO directories.
+Normal merge commits preserve each member's history.
 
 The first engine checkpoint implements FIFO input/output, price-time matching,
 cash and share reservations, and HALT/RESUME. To see the flow with real FIFOs,
@@ -52,24 +65,24 @@ Run `make bench` to write `graphs/bench_deadlock.csv` and a PNG graph. It times
 The included graph records one run on the current Linux machine. Re-run the
 benchmark on the demo machine before reporting final performance numbers.
 
-The Member 2 Qt panel is in `app/book_panel.h` and `app/book_panel.cpp`. Pass
-Member 1's running engine `QProcess*` to `BookPanel` when adding it to the shared
-window. It consumes complete newline-terminated stdout records without waiting
-on the GUI thread. To preview the panel alone, install `qtbase5-dev`, run
+The Member 2 Qt panel is in `app/book_panel.h` and `app/book_panel.cpp` and is
+integrated into the shared window. It consumes complete newline-terminated
+stdout records without waiting on the GUI thread. To preview it alone, run
 `make gui-demo`, then run `./build/book_panel_demo`. The preview's
 `--smoke` option checks that a split `BOOK` record, trade, and balance render.
 
 ## xv6-riscv baseline and syscall slots
 
-The shared `xv6/` tree is an untouched archive of MIT's `mit-pdos/xv6-riscv`
+The `xv6/` tree started as an untouched archive of MIT's `mit-pdos/xv6-riscv`
 `riscv` branch at upstream commit
 `fa2ddcb7ca87a77af579380a6eafd5aff163b44f`. It entered this repository
 in commit `fe7728d55c9094d1f585503714c399840e9ae701` with the exact message
-`xv6: original source`. Keep that commit as the patch baseline.
+`xv6: original source`. That commit remains the baseline for
+`patches/combined.patch`.
 
 The last upstream system call is `SYS_sync` at 22. The reserved slots are
 Member 1 `getsyscalls` = 23, Member 2 `setpriority` = 24, and Member 3
-`getlifetime` = 25. Members should use these slots in their own branches.
+`getlifetime` = 25. All three are integrated in the current `xv6/` tree.
 
 Member 2's `setpriority(pid, priority)` uses syscall 24. Priorities range from
 1 through 9, with 5 as the default. Forked children inherit their parent's
@@ -78,3 +91,6 @@ run `make -C xv6 qemu CPUS=1` and type `priotest` at the xv6 shell. It checks
 invalid arguments and runs three CPU-bound children at priorities 9, 5, and 1.
 The single-CPU setting makes their observed finish order easier to explain.
 The Member 2 patch is `patches/member2.patch`, based on commit `fe7728d`.
+Run `calltest`, `priotest`, and `lifetest` at the xv6 prompt to check all three
+calls. Individual patches remain in `patches/`; `patches/combined.patch` applies
+the whole integration to a clean export of the original-source commit.

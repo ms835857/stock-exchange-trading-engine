@@ -137,6 +137,7 @@ UPROGS=\
 	$U/_grep\
 	$U/_init\
 	$U/_kill\
+	$U/_lifetest\
 	$U/_ln\
 	$U/_ls\
 	$U/_mkdir\
