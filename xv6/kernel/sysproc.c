@@ -157,3 +157,16 @@ sys_setpriority(void)
   }
   return -1;
 }
+
+uint64
+sys_getlifetime(void)
+{
+  struct proc *p = myproc();
+  uint elapsed;
+
+  acquire(&tickslock);
+  // Use uint subtraction so a wrap of the global tick counter is handled.
+  elapsed = ticks - p->start_ticks;
+  release(&tickslock);
+  return elapsed;
+}

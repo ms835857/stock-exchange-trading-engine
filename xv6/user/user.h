@@ -27,6 +27,7 @@ int uptime(void);
 int sync(void);
 int getsyscalls(int pid);
 int setpriority(int pid, int priority);
+uint64 getlifetime(void);
 
 // ulib.c
 int stat(const char *, struct stat *);

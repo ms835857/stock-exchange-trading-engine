@@ -23,3 +23,4 @@
 #define SYS_sync   22
 #define SYS_getsyscalls 23
 #define SYS_setpriority 24
+#define SYS_getlifetime 25
