@@ -1,9 +1,11 @@
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <array>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -23,8 +25,9 @@ namespace {
 
 volatile std::sig_atomic_t running = 1;
 volatile std::sig_atomic_t stats_due = 0;
-volatile std::sig_atomic_t accepted_orders = 0;
-volatile std::sig_atomic_t rejected_orders = 0;
+std::uint64_t accepted_orders = 0;
+std::uint64_t rejected_orders = 0;
+using StockPrices = std::array<int, std::size(exchange::stocks)>;
 
 void handle_sigint(int) {
     running = 0;
@@ -167,11 +170,18 @@ void write_order(int orders_fd, const exchange::Order &order) {
 }
 
 void process_order_line(const std::string &line, int orders_fd,
-                        member1::OrderQueue *queue) {
+                        member1::OrderQueue *queue, const StockPrices &last_prices) {
     exchange::Order order;
     if (!exchange::parse_order(line, order)) {
         ++rejected_orders;
         std::cout << "REJ ? INVALID_ORDER\n" << std::flush;
+        return;
+    }
+    const std::int64_t reference = last_prices[order.stock];
+    const std::int64_t price = 5LL * order.price;
+    if (reference > 0 && (price < 4 * reference || price > 6 * reference)) {
+        ++rejected_orders;
+        std::cout << "REJ " << order.id << " PRICE_RANGE\n" << std::flush;
         return;
     }
     ++accepted_orders;
@@ -183,13 +193,33 @@ void process_order_line(const std::string &line, int orders_fd,
     }
 }
 
-void print_stats_if_due() {
+void print_stats_if_due(const member1::OrderQueue &queue) {
     if (!stats_due) {
         return;
     }
     stats_due = 0;
-    std::cout << "STAT 0 0 " << accepted_orders << ' ' << rejected_orders << '\n'
+    static std::uint64_t previous_accepted = 0;
+    const auto orders_per_sec = accepted_orders - previous_accepted;
+    previous_accepted = accepted_orders;
+    std::cout << "STAT " << orders_per_sec << ' ' << queue.size() << ' '
+              << accepted_orders << ' ' << rejected_orders << '\n'
               << std::flush;
+}
+
+void update_price(const std::string &line, StockPrices &prices) {
+    std::istringstream fields(line);
+    std::string command, stock, extra;
+    int price;
+    if (!(fields >> command >> stock >> price) || command != "PRICE" ||
+        price <= 0 || fields >> extra) {
+        return;
+    }
+    for (std::size_t index = 0; index < prices.size(); ++index) {
+        if (stock == exchange::stocks[index]) {
+            prices[index] = price;
+            return;
+        }
+    }
 }
 
 void write_control(int orders_fd, const char *command) {
@@ -248,12 +278,13 @@ int main(int argc, char **argv) {
         }
 
         int halt_fd = -1;
-        if (spawn_traders) {
-            halt_fd = open(fifos.path("halt_fifo").c_str(), O_RDONLY | O_NONBLOCK);
+        if (spawn_traders || forward) {
+            halt_fd = open(fifos.path("halt_fifo").c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         }
 
         std::array<std::string, exchange::trader_count> input_buffers;
         std::string halt_buffer;
+        StockPrices last_prices{};
         member1::OrderQueue order_queue;
         std::thread dispatcher;
         if (forward) {
@@ -283,7 +314,7 @@ int main(int argc, char **argv) {
             }
             poll_fds[halt_index] = {halt_fd, POLLIN, 0};
             poll(poll_fds.data(), poll_fds.size(), 200);
-            print_stats_if_due();
+            print_stats_if_due(order_queue);
             for (std::size_t index = 0; index < input_buffers.size(); ++index) {
                 const auto &fd = poll_fds[index];
                 if ((fd.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) {
@@ -297,13 +328,14 @@ int main(int argc, char **argv) {
                     std::size_t newline = 0;
                     while ((newline = pending.find('\n')) != std::string::npos) {
                         process_order_line(pending.substr(0, newline), orders_fd,
-                                           forward ? &order_queue : nullptr);
+                                           forward ? &order_queue : nullptr, last_prices);
                         pending.erase(0, newline + 1);
                     }
                 } else if (count == 0 || (errno != EINTR && errno != EAGAIN)) {
                     if (index == manual_index) {
                         if (count == 0 && !pending.empty()) {
-                            process_order_line(pending, orders_fd, forward ? &order_queue : nullptr);
+                            process_order_line(pending, orders_fd, forward ? &order_queue : nullptr,
+                                               last_prices);
                         }
                         interactive = false;
                     } else {
@@ -334,6 +366,8 @@ int main(int argc, char **argv) {
                             }
                             write_control(orders_fd, "RESUME");
                             std::cout << "HALTED 0\n" << std::flush;
+                        } else {
+                            update_price(command, last_prices);
                         }
                     }
                 }

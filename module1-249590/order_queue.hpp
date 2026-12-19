@@ -90,6 +90,15 @@ public:
         }
     }
 
+    std::size_t size() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::size_t total = 0;
+        for (const auto &queue : queues_) {
+            total += queue.size();
+        }
+        return total;
+    }
+
 private:
     struct PendingOrder {
         std::uint64_t arrival;
@@ -97,7 +106,7 @@ private:
     };
 
     std::array<std::deque<PendingOrder>, exchange::trader_count> queues_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     sem_t available_{};
     std::uint64_t next_arrival_ = 0;
     std::size_t round_robin_cursor_ = 1;
