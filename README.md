@@ -14,6 +14,51 @@ Build with `make` and run with `make test` on the Member 2 branch once its
 engine files are present. The test uses Python 3 and a temporary FIFO directory.
 Use regular merge commits for pull requests to retain each member's commits.
 
+The first engine checkpoint implements FIFO input/output, price-time matching,
+cash and share reservations, and HALT/RESUME. To see the flow with real FIFOs,
+run `make test` from the repository root. The test acts as the gateway and feed
+and checks the trades and the resulting order book.
+
+Start with `read_orders` in `module2-engine/engine.cpp`. It frames FIFO input
+as lines and hands each record to the session. In
+`module2-engine/order_book.hpp`, `process_order` reserves assets and then
+consumes crossing orders, using the resting order's price for each fill.
+The `BAL` record reports available cash and shares after reservations.
+
+The engine now runs a reader, a matcher, and a trade dispatcher as separate
+threads. The reader and dispatcher communicate through mutex protected queues
+and POSIX semaphores. The matcher owns the order book, so only one thread
+updates balances or matching state. The matcher thread uses a 1 MiB stack set
+with `pthread_attr_setstacksize`. Send SIGINT to stop an idle engine cleanly.
+
+Each trade also starts `build/settler` with a one trade pipe. The child waits
+100 ms, appends a `SETTLED TRADE ...` record to the FIFO directory's
+`settled.log`, and exits. The dispatcher reaps children and prints cumulative
+`SETTLE settled unsettled` counts. `SETTLER trade_id pid` identifies a child
+for the kill demonstration. To allow a reliable kill test, the test suite sets
+`SETTLER_DELAY_MS=2000` for that one engine run.
+
+The settlement dispatcher accepts `--deadlock=banker` (default) or
+`--deadlock=detect` after the optional FIFO directory. Each trade requires the
+buyer's cash lock and the seller's share lock. Banker's mode grants both after
+a safety check. Detection mode may hold one lock while waiting for the other,
+then checks a wait-for graph and aborts a trade if its request closes a cycle.
+The dispatcher releases locks when the child exits and retries waiting trades.
+The engine's fixed cash-then-shares order rarely forms a cycle, so
+`test_resource_manager` includes a deliberate two-trade cycle.
+
+Run `make bench` to write `graphs/bench_deadlock.csv` and a PNG graph. It times
+10,000 resource requests for each algorithm at 4, 8, 16, 32, and 64 accounts.
+The included graph records one run on the current Linux machine. Re-run the
+benchmark on the demo machine before reporting final performance numbers.
+
+The Member 2 Qt panel is in `app/book_panel.h` and `app/book_panel.cpp`. Pass
+Member 1's running engine `QProcess*` to `BookPanel` when adding it to the shared
+window. It consumes complete newline-terminated stdout records without waiting
+on the GUI thread. To preview the panel alone, install `qtbase5-dev`, run
+`make gui-demo`, then run `./build/book_panel_demo`. The preview's
+`--smoke` option checks that a split `BOOK` record, trade, and balance render.
+
 ## xv6-riscv baseline and syscall slots
 
 The shared `xv6/` tree is an untouched archive of MIT's `mit-pdos/xv6-riscv`
@@ -25,3 +70,11 @@ in commit `fe7728d55c9094d1f585503714c399840e9ae701` with the exact message
 The last upstream system call is `SYS_sync` at 22. The reserved slots are
 Member 1 `getsyscalls` = 23, Member 2 `setpriority` = 24, and Member 3
 `getlifetime` = 25. Members should use these slots in their own branches.
+
+Member 2's `setpriority(pid, priority)` uses syscall 24. Priorities range from
+1 through 9, with 5 as the default. Forked children inherit their parent's
+priority. On a Linux machine with the RISC-V cross compiler and QEMU installed,
+run `make -C xv6 qemu CPUS=1` and type `priotest` at the xv6 shell. It checks
+invalid arguments and runs three CPU-bound children at priorities 9, 5, and 1.
+The single-CPU setting makes their observed finish order easier to explain.
+The Member 2 patch is `patches/member2.patch`, based on commit `fe7728d`.

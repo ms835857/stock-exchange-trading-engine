@@ -22,10 +22,14 @@ and use one endpoint per descriptor so the reader can detect EOF.
 
 For a terminal-only engine run, start `./build/engine`, then open an order
 writer and a trade reader in separate terminals. Keep the writer open for the
-session. The engine also accepts a FIFO directory as its only argument.
+session. The engine accepts a FIFO directory and an optional deadlock mode.
 
 The Engine sends trade records to the feed and echoes them to stdout. Its GUI
 status records include `HALTED 0/1`, `REJ id reason`,
 `BOOK stock BIDS price:qty,... ASKS price:qty,...`, and
 `BAL trader cash stock:shares,...`. An empty book side is represented by `-`.
-The settlement stage will add `SETTLE settled unsettled`.
+Settlement adds `SETTLER trade_id pid` when a child starts and
+`SETTLE settled unsettled` after a child exits.
+
+Start the engine with `engine [fifo-directory] [--deadlock=banker|detect]`.
+The default policy is Banker. Both modes emit the same FIFO and GUI records.
