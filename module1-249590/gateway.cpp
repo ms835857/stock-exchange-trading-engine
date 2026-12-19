@@ -35,6 +35,24 @@ void handle_sigalrm(int) {
     alarm(1);
 }
 
+int open_orders_writer(const std::filesystem::path &path) {
+    while (running) {
+        const int fd = open(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            return fd;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno != ENXIO) {
+            throw std::system_error(errno, std::generic_category(),
+                                    "open orders_fifo for writing");
+        }
+        poll(nullptr, 0, 100);
+    }
+    return -1;
+}
+
 void print_usage(const char *program) {
     std::cout << "Usage: " << program
               << " [--directory PATH]\n"
@@ -205,10 +223,10 @@ int main(int argc, char **argv) {
 
         int orders_fd = -1;
         if (forward) {
-            orders_fd = open(fifos.path("orders_fifo").c_str(), O_WRONLY | O_NONBLOCK);
+            orders_fd = open_orders_writer(fifos.path("orders_fifo"));
             if (orders_fd == -1) {
-                throw std::system_error(errno, std::generic_category(),
-                                        "open orders_fifo for writing");
+                std::cout << "GATEWAY_STOPPED\n";
+                return EXIT_SUCCESS;
             }
         }
 
@@ -239,7 +257,7 @@ int main(int argc, char **argv) {
         if (forward) {
             const auto policy = round_robin ? member1::SchedulingPolicy::RoundRobin
                                             : member1::SchedulingPolicy::FCFS;
-            dispatcher = std::thread([&] {
+            dispatcher = std::thread([&order_queue, orders_fd, policy] {
                 exchange::Order order;
                 while (order_queue.pop(order, policy)) {
                     write_order(orders_fd, order);
