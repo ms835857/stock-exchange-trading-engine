@@ -1,0 +1,157 @@
+diff --git a/xv6/Makefile b/xv6/Makefile
+index a26f3db..c685d49 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -151,6 +151,7 @@ UPROGS=\
+ 	$U/_forphan\
+ 	$U/_dorphan\
+ 	$U/_sync\
++	$U/_calltest\
+ 
+ fs.img: mkfs/mkfs README $(UPROGS)
+ 	mkfs/mkfs fs.img README $(UPROGS)
+diff --git a/xv6/kernel/proc.c b/xv6/kernel/proc.c
+index 31f23a3..4cc186b 100644
+--- a/xv6/kernel/proc.c
++++ b/xv6/kernel/proc.c
+@@ -123,6 +123,7 @@ allocproc(void)
+ 
+ found:
+   p->pid = allocpid();
++  p->syscall_count = 0;
+   p->state = USED;
+ 
+   // Allocate a trapframe page.
+diff --git a/xv6/kernel/proc.h b/xv6/kernel/proc.h
+index 5603697..419091b 100644
+--- a/xv6/kernel/proc.h
++++ b/xv6/kernel/proc.h
+@@ -88,6 +88,7 @@ struct proc {
+   int killed;           // If non-zero, have been killed
+   int xstate;           // Exit status to be returned to parent's wait
+   int pid;              // Process ID
++  int syscall_count;    // Number of recognized system calls
+ 
+   // wait_lock must be held when using this:
+   struct proc *parent; // Parent process
+diff --git a/xv6/kernel/syscall.c b/xv6/kernel/syscall.c
+index 1800f20..db62c8c 100644
+--- a/xv6/kernel/syscall.c
++++ b/xv6/kernel/syscall.c
+@@ -103,6 +103,7 @@ extern uint64 sys_link(void);
+ extern uint64 sys_mkdir(void);
+ extern uint64 sys_close(void);
+ extern uint64 sys_sync(void);
++extern uint64 sys_getsyscalls(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -130,6 +131,7 @@ static uint64 (*syscalls[])(void) = {
+   [SYS_mkdir]   = sys_mkdir,
+   [SYS_close]   = sys_close,
+   [SYS_sync]    = sys_sync,
++  [SYS_getsyscalls] = sys_getsyscalls,
+   // clang-format on
+ };
+ 
+@@ -141,6 +143,11 @@ syscall(void)
+ 
+   num = p->trapframe->a7;
+   if (num > 0 && num < NELEM(syscalls) && syscalls[num]) {
++    acquire(&p->lock);
++    if (p->syscall_count < __INT_MAX__)
++      p->syscall_count++;
++    release(&p->lock);
++
+     // Use num to lookup the system call function for num, call it,
+     // and store its return value in p->trapframe->a0
+     p->trapframe->a0 = syscalls[num]();
+diff --git a/xv6/kernel/syscall.h b/xv6/kernel/syscall.h
+index 5a4a39f..81fc6ec 100644
+--- a/xv6/kernel/syscall.h
++++ b/xv6/kernel/syscall.h
+@@ -21,3 +21,4 @@
+ #define SYS_mkdir  20
+ #define SYS_close  21
+ #define SYS_sync   22
++#define SYS_getsyscalls 23
+diff --git a/xv6/kernel/sysproc.c b/xv6/kernel/sysproc.c
+index cd25557..e3f81c9 100644
+--- a/xv6/kernel/sysproc.c
++++ b/xv6/kernel/sysproc.c
+@@ -110,3 +110,26 @@ sys_uptime(void)
+   release(&tickslock);
+   return xticks;
+ }
++
++uint64
++sys_getsyscalls(void)
++{
++  int pid;
++  struct proc *p;
++  extern struct proc proc[NPROC];
++
++  argint(0, &pid);
++  if (pid <= 0)
++    return -1;
++
++  for (p = proc; p < &proc[NPROC]; p++) {
++    acquire(&p->lock);
++    if (p->state != UNUSED && p->pid == pid) {
++      int count = p->syscall_count;
++      release(&p->lock);
++      return count;
++    }
++    release(&p->lock);
++  }
++  return -1;
++}
+diff --git a/xv6/user/calltest.c b/xv6/user/calltest.c
+new file mode 100644
+index 0000000..c7385df
+--- /dev/null
++++ b/xv6/user/calltest.c
+@@ -0,0 +1,22 @@
++#include "kernel/types.h"
++#include "user/user.h"
++
++int
++main(void)
++{
++  int pid = getpid();
++  int before = getsyscalls(pid);
++  getpid();
++  uptime();
++  int after = getsyscalls(pid);
++
++  // Both calls above and the second query itself contribute to the difference.
++  if (before < 0 || after - before != 3 || getsyscalls(0) != -1 ||
++      getsyscalls(__INT_MAX__) != -1) {
++    fprintf(2, "calltest failed: before=%d after=%d\n", before, after);
++    exit(1);
++  }
++
++  printf("calltest passed: before=%d after=%d\n", before, after);
++  exit(0);
++}
+diff --git a/xv6/user/user.h b/xv6/user/user.h
+index 29aad59..99a6c2f 100644
+--- a/xv6/user/user.h
++++ b/xv6/user/user.h
+@@ -25,6 +25,7 @@ char *sys_sbrk(int, int);
+ int pause(int);
+ int uptime(void);
+ int sync(void);
++int getsyscalls(int pid);
+ 
+ // ulib.c
+ int stat(const char *, struct stat *);
+diff --git a/xv6/user/usys.pl b/xv6/user/usys.pl
+index 4d054e8..aab81c0 100644
+--- a/xv6/user/usys.pl
++++ b/xv6/user/usys.pl
+@@ -43,3 +43,4 @@ entry("sbrk");
+ entry("pause");
+ entry("uptime");
+ entry("sync");
++entry("getsyscalls");
