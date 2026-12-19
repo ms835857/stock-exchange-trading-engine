@@ -25,6 +25,7 @@ char *sys_sbrk(int, int);
 int pause(int);
 int uptime(void);
 int sync(void);
+int getsyscalls(int pid);
 int setpriority(int pid, int priority);
 
 // ulib.c

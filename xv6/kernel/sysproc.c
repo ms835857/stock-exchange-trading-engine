@@ -112,6 +112,29 @@ sys_uptime(void)
 }
 
 uint64
+sys_getsyscalls(void)
+{
+  int pid;
+  struct proc *p;
+  extern struct proc proc[NPROC];
+
+  argint(0, &pid);
+  if (pid <= 0)
+    return -1;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state != UNUSED && p->pid == pid) {
+      int count = p->syscall_count;
+      release(&p->lock);
+      return count;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+uint64
 sys_setpriority(void)
 {
   int pid, priority;
