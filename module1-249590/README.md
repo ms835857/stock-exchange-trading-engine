@@ -36,3 +36,17 @@ FIFOs created by this process, so an existing exchange setup is preserved.
 With Qt 5 development headers installed, run `make orders-demo` and
 `./orders_panel_demo` from this directory to try manual orders with a local
 Gateway. The preview runs the Gateway in standalone interactive mode.
+
+From the repository root, build and start the shared window with:
+
+```bash
+make -f app/exchange_gui.mk exchange-gui
+./build/exchange_gui ./module1-249590/gateway ./build/engine ./build/feed
+```
+
+The Feed executable and its adjacent `feed_logger` come from Member 3.
+When Member 3's source is present, the build also includes the Market panel
+and builds both Feed binaries. For a separate Feed build, pass its executable
+path as the third argument. Closing the window or pressing `Ctrl-C` sends
+`SIGINT` to the three processes and waits for them before removing the run
+directory.
