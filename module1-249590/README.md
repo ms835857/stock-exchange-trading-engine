@@ -50,3 +50,13 @@ and builds both Feed binaries. For a separate Feed build, pass its executable
 path as the third argument. Closing the window or pressing `Ctrl-C` sends
 `SIGINT` to the three processes and waits for them before removing the run
 directory.
+
+## Scheduling benchmark
+
+Run `make -C module1-249590 scheduling-bench` from the repository root with
+Python 3 and Pillow installed. It writes a CSV and PNG to `graphs/`.
+Each policy receives the same simulated workload for one to four traders,
+over 40 rounds. In the multi-trader cases, T0 submits two orders per round
+and every other trader submits one. Waiting time is simulated dispatch
+start minus arrival time. The model assigns four milliseconds of service
+to T0 orders and two to other orders.
