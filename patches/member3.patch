@@ -1,0 +1,211 @@
+From 9e95e3e6d36e0e56c6cfbf4a0667a77db2246f63 Mon Sep 17 00:00:00 2001
+From: rameenmm144-design <rameenmm144@gmail.com>
+Date: Fri, 18 Dec 2026 02:41:27 +0500
+Subject: [PATCH] xv6-m3: report elapsed process lifetime in clock ticks
+
+Assign N+3 on the MIT xv6-riscv baseline and cover pause, fork and exec with lifetest.
+---
+ Makefile         |  1 +
+ kernel/proc.c    |  9 +++++++++
+ kernel/proc.h    |  1 +
+ kernel/syscall.c |  2 ++
+ kernel/syscall.h |  1 +
+ kernel/sysproc.c | 13 ++++++++++++
+ user/lifetest.c  | 52 ++++++++++++++++++++++++++++++++++++++++++++++++
+ user/user.h      |  1 +
+ user/usys.pl     |  1 +
+ 9 files changed, 81 insertions(+)
+ create mode 100644 user/lifetest.c
+
+diff --git a/xv6/Makefile b/xv6/Makefile
+index a26f3db..b467baf 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -137,6 +137,7 @@ UPROGS=\
+ 	$U/_grep\
+ 	$U/_init\
+ 	$U/_kill\
++	$U/_lifetest\
+ 	$U/_ln\
+ 	$U/_ls\
+ 	$U/_mkdir\
+diff --git a/xv6/kernel/proc.c b/xv6/kernel/proc.c
+index 31f23a3..fc938ae 100644
+--- a/xv6/kernel/proc.c
++++ b/xv6/kernel/proc.c
+@@ -110,6 +110,13 @@ static struct proc *
+ allocproc(void)
+ {
+   struct proc *p;
++  uint start_ticks;
++
++  // The timer holds tickslock while wakeup() takes process locks.
++  // Sample ticks before taking a process lock to keep that lock order.
++  acquire(&tickslock);
++  start_ticks = ticks;
++  release(&tickslock);
+ 
+   for (p = proc; p < &proc[NPROC]; p++) {
+     acquire(&p->lock);
+@@ -123,6 +130,7 @@ allocproc(void)
+ 
+ found:
+   p->pid = allocpid();
++  p->start_ticks = start_ticks;
+   p->state = USED;
+ 
+   // Allocate a trapframe page.
+@@ -163,6 +171,7 @@ freeproc(struct proc *p)
+   p->pagetable = 0;
+   p->sz = 0;
+   p->pid = 0;
++  p->start_ticks = 0;
+   p->name[0] = 0;
+   p->chan = 0;
+   p->killed = 0;
+diff --git a/xv6/kernel/proc.h b/xv6/kernel/proc.h
+index 5603697..33977f0 100644
+--- a/xv6/kernel/proc.h
++++ b/xv6/kernel/proc.h
+@@ -93,6 +93,7 @@ struct proc {
+   struct proc *parent; // Parent process
+ 
+   // these are private to the process, so p->lock need not be held.
++  uint start_ticks;            // Global clock tick at process allocation
+   uint64 kstack;               // Virtual address of kernel stack
+   uint64 sz;                   // Size of process memory (bytes)
+   pagetable_t pagetable;       // User page table
+diff --git a/xv6/kernel/syscall.c b/xv6/kernel/syscall.c
+index 1800f20..9c72f03 100644
+--- a/xv6/kernel/syscall.c
++++ b/xv6/kernel/syscall.c
+@@ -103,6 +103,7 @@ extern uint64 sys_link(void);
+ extern uint64 sys_mkdir(void);
+ extern uint64 sys_close(void);
+ extern uint64 sys_sync(void);
++extern uint64 sys_getlifetime(void);
+ 
+ // An array mapping syscall numbers from syscall.h
+ // to the function that handles the system call.
+@@ -130,6 +131,7 @@ static uint64 (*syscalls[])(void) = {
+   [SYS_mkdir]   = sys_mkdir,
+   [SYS_close]   = sys_close,
+   [SYS_sync]    = sys_sync,
++  [SYS_getlifetime] = sys_getlifetime,
+   // clang-format on
+ };
+ 
+diff --git a/xv6/kernel/syscall.h b/xv6/kernel/syscall.h
+index 5a4a39f..f468574 100644
+--- a/xv6/kernel/syscall.h
++++ b/xv6/kernel/syscall.h
+@@ -21,3 +21,4 @@
+ #define SYS_mkdir  20
+ #define SYS_close  21
+ #define SYS_sync   22
++#define SYS_getlifetime 25
+diff --git a/xv6/kernel/sysproc.c b/xv6/kernel/sysproc.c
+index cd25557..58f353a 100644
+--- a/xv6/kernel/sysproc.c
++++ b/xv6/kernel/sysproc.c
+@@ -110,3 +110,16 @@ sys_uptime(void)
+   release(&tickslock);
+   return xticks;
+ }
++
++uint64
++sys_getlifetime(void)
++{
++  struct proc *p = myproc();
++  uint elapsed;
++
++  acquire(&tickslock);
++  // Use uint subtraction so a wrap of the global tick counter is handled.
++  elapsed = ticks - p->start_ticks;
++  release(&tickslock);
++  return elapsed;
++}
+diff --git a/xv6/user/lifetest.c b/xv6/user/lifetest.c
+new file mode 100644
+index 0000000..f3098a3
+--- /dev/null
++++ b/xv6/user/lifetest.c
+@@ -0,0 +1,52 @@
++#include "kernel/types.h"
++#include "user/user.h"
++
++static void
++fail(const char *reason)
++{
++  fprintf(2, "lifetest: FAIL: %s\n", reason);
++  exit(1);
++}
++
++int
++main(int argc, char **argv)
++{
++  if (argc == 2 && strcmp(argv[1], "--after-exec") == 0) {
++    uint64 age = getlifetime();
++    printf("lifetest: child after exec = %lu ticks\n", age);
++    if (age < 3)
++      fail("exec reset the child's lifetime");
++    exit(0);
++  }
++
++  uint64 before = getlifetime();
++  if (pause(5) < 0)
++    fail("pause failed");
++  uint64 after = getlifetime();
++  printf("lifetest: before = %lu ticks, after = %lu ticks\n", before, after);
++  if (after < before || after - before < 5)
++    fail("lifetime did not advance by at least five ticks");
++
++  uint fork_started = uptime();
++  int pid = fork();
++  if (pid < 0)
++    fail("fork failed");
++  if (pid == 0) {
++    uint64 child_age = getlifetime();
++    uint since_fork = (uint)uptime() - fork_started;
++    printf("lifetest: fresh child = %lu ticks\n", child_age);
++    if (child_age > since_fork)
++      fail("child inherited the parent's lifetime");
++    if (pause(3) < 0)
++      fail("child pause failed");
++    char *child_argv[] = {"lifetest", "--after-exec", 0};
++    exec("/lifetest", child_argv);
++    fail("exec failed");
++  }
++
++  int status;
++  if (wait(&status) != pid || status != 0)
++    fail("child test failed");
++  printf("lifetest: PASS\n");
++  exit(0);
++}
+diff --git a/xv6/user/user.h b/xv6/user/user.h
+index 29aad59..7ac7e8e 100644
+--- a/xv6/user/user.h
++++ b/xv6/user/user.h
+@@ -25,6 +25,7 @@ char *sys_sbrk(int, int);
+ int pause(int);
+ int uptime(void);
+ int sync(void);
++uint64 getlifetime(void);
+ 
+ // ulib.c
+ int stat(const char *, struct stat *);
+diff --git a/xv6/user/usys.pl b/xv6/user/usys.pl
+index 4d054e8..aeeeef4 100755
+--- a/xv6/user/usys.pl
++++ b/xv6/user/usys.pl
+@@ -43,3 +43,4 @@ entry("sbrk");
+ entry("pause");
+ entry("uptime");
+ entry("sync");
++entry("getlifetime");
+
+base-commit: fa2ddcb7ca87a77af579380a6eafd5aff163b44f
+-- 
+2.43.0
+

@@ -1,0 +1,6 @@
+threshold_percent,duration_seconds,elapsed_seconds,cooldown_seconds,scheduled_pairs,submitted_pairs,executed_trades,automatic_halts,resumes
+3,60,60.0,3,300,21,21,19,18
+6,60,60.0,3,300,25,25,19,18
+10,60,60.0,3,300,77,77,15,14
+15,60,60.0,3,300,78,78,15,14
+40,60,60.0,3,300,300,300,0,0
