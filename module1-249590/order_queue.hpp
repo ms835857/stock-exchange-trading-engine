@@ -1,10 +1,16 @@
 #pragma once
 
 #include <array>
-#include <condition_variable>
+#include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <mutex>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+
+#include <semaphore.h>
 
 #include "common/protocol.hpp"
 
@@ -14,65 +20,87 @@ enum class SchedulingPolicy { FCFS, RoundRobin };
 
 class OrderQueue {
 public:
-    void push(exchange::Order order) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            queues_[static_cast<std::size_t>(order.trader)].push_back(std::move(order));
+    OrderQueue() {
+        if (sem_init(&available_, 0, 0) == -1) {
+            throw std::system_error(errno, std::generic_category(), "sem_init");
         }
-        condition_.notify_one();
+    }
+
+    ~OrderQueue() {
+        sem_destroy(&available_);
+    }
+
+    void push(exchange::Order order) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            throw std::logic_error("Cannot enqueue after stopping the dispatcher");
+        }
+        auto &queue = queues_.at(static_cast<std::size_t>(order.trader));
+        queue.push_back({next_arrival_++, std::move(order)});
+        if (sem_post(&available_) == -1) {
+            const int error = errno;
+            queue.pop_back();
+            throw std::system_error(error, std::generic_category(), "sem_post");
+        }
     }
 
     bool pop(exchange::Order &order, SchedulingPolicy policy) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        condition_.wait(lock, [this] { return stopped_ || has_order(); });
-        if (!has_order()) {
-            return false;
+        while (sem_wait(&available_) == -1) {
+            if (errno != EINTR) {
+                throw std::system_error(errno, std::generic_category(), "sem_wait");
+            }
         }
 
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto *selected = static_cast<std::deque<PendingOrder> *>(nullptr);
         if (policy == SchedulingPolicy::FCFS) {
             for (auto &queue : queues_) {
-                if (!queue.empty()) {
-                    order = std::move(queue.front());
-                    queue.pop_front();
-                    return true;
+                if (!queue.empty() &&
+                    (!selected || queue.front().arrival < selected->front().arrival)) {
+                    selected = &queue;
                 }
             }
         } else {
             for (std::size_t offset = 0; offset < queues_.size(); ++offset) {
                 const std::size_t index = (round_robin_cursor_ + offset) % queues_.size();
                 if (!queues_[index].empty()) {
-                    order = std::move(queues_[index].front());
-                    queues_[index].pop_front();
+                    selected = &queues_[index];
                     round_robin_cursor_ = (index + 1) % queues_.size();
-                    return true;
+                    break;
                 }
             }
         }
-        return false;
+        if (!selected) {
+            return false;
+        }
+        order = std::move(selected->front().order);
+        selected->pop_front();
+        return true;
     }
 
     void stop() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopped_ = true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            return;
         }
-        condition_.notify_all();
+        stopped_ = true;
+        // One extra wakeup lets the single dispatcher exit after draining the queue.
+        if (sem_post(&available_) == -1) {
+            throw std::system_error(errno, std::generic_category(), "sem_post");
+        }
     }
 
 private:
-    bool has_order() const {
-        for (const auto &queue : queues_) {
-            if (!queue.empty()) {
-                return true;
-            }
-        }
-        return false;
-    }
+    struct PendingOrder {
+        std::uint64_t arrival;
+        exchange::Order order;
+    };
 
-    std::array<std::deque<exchange::Order>, exchange::trader_count> queues_;
-    mutable std::mutex mutex_;
-    std::condition_variable condition_;
-    std::size_t round_robin_cursor_ = 0;
+    std::array<std::deque<PendingOrder>, exchange::trader_count> queues_;
+    std::mutex mutex_;
+    sem_t available_{};
+    std::uint64_t next_arrival_ = 0;
+    std::size_t round_robin_cursor_ = 1;
     bool stopped_ = false;
 };
 

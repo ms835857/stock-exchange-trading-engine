@@ -3,8 +3,9 @@
 This module owns the Order Gateway and trader simulation for registration
 number 249590. The gateway prepares the three exchange FIFOs in `/tmp/b17`
 by default, while `trader_client` emits protocol-compliant sample orders.
-Forwarding mode uses a receiver-to-dispatcher queue protected by a mutex and
-condition variable.
+Forwarding mode uses a mutex to protect the trader queues and a POSIX semaphore
+to wake the dispatcher. FCFS selects the earliest enqueued order across all
+traders. Round Robin visits T1, T2, T3, then T0 and skips empty queues.
 
 Build and run the skeleton with:
 
