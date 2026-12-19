@@ -32,3 +32,7 @@ printf 'ORDER T0-manual T0 ABC B 100 2\n' | ./gateway --directory /tmp/b17 --int
 
 Use `Ctrl-C` to stop the process. The FIFO directory is removed only for
 FIFOs created by this process, so an existing exchange setup is preserved.
+
+With Qt 5 development headers installed, run `make orders-demo` and
+`./orders_panel_demo` from this directory to try manual orders with a local
+Gateway. The preview runs the Gateway in standalone interactive mode.
