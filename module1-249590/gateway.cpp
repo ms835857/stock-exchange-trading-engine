@@ -129,10 +129,12 @@ TraderProcess start_trader(const std::string &program, const std::string &trader
 void stop_traders(std::vector<TraderProcess> &traders, pid_t group_id) {
     if (group_id > 0) {
         killpg(group_id, SIGTERM);
+        killpg(group_id, SIGCONT);
     }
     for (auto &trader : traders) {
         if (trader.pid > 0) {
-            waitpid(trader.pid, nullptr, 0);
+            while (waitpid(trader.pid, nullptr, 0) == -1 && errno == EINTR) {
+            }
         }
         if (trader.output_fd >= 0) {
             close(trader.output_fd);
@@ -250,7 +252,7 @@ int main(int argc, char **argv) {
             halt_fd = open(fifos.path("halt_fifo").c_str(), O_RDONLY | O_NONBLOCK);
         }
 
-        std::vector<std::string> input_buffers(traders.size());
+        std::array<std::string, exchange::trader_count> input_buffers;
         std::string halt_buffer;
         member1::OrderQueue order_queue;
         std::thread dispatcher;
@@ -265,43 +267,53 @@ int main(int argc, char **argv) {
             });
         }
 
-        if (interactive && traders.empty()) {
-            std::string line;
-            while (running && std::getline(std::cin, line)) {
-                process_order_line(line, orders_fd, forward ? &order_queue : nullptr);
-                print_stats_if_due();
+        const bool exit_on_stdin_eof = interactive && !spawn_traders;
+        while (running && (!exit_on_stdin_eof || interactive)) {
+            constexpr std::size_t manual_index = exchange::trader_count - 1;
+            constexpr std::size_t halt_index = exchange::trader_count;
+            std::array<struct pollfd, halt_index + 1> poll_fds{};
+            for (auto &fd : poll_fds) {
+                fd = {-1, POLLIN, 0};
             }
-        }
-
-        while (running && !traders.empty()) {
-            std::array<struct pollfd, 4> poll_fds{};
             for (std::size_t index = 0; index < traders.size(); ++index) {
                 poll_fds[index] = {traders[index].output_fd, POLLIN, 0};
             }
-            const nfds_t poll_count = traders.size() + (halt_fd >= 0 ? 1 : 0);
-            if (halt_fd >= 0) {
-                poll_fds[traders.size()] = {halt_fd, POLLIN, 0};
+            if (interactive) {
+                poll_fds[manual_index] = {STDIN_FILENO, POLLIN, 0};
             }
-            poll(poll_fds.data(), poll_count, 200);
+            poll_fds[halt_index] = {halt_fd, POLLIN, 0};
+            poll(poll_fds.data(), poll_fds.size(), 200);
             print_stats_if_due();
-            for (std::size_t index = 0; index < traders.size(); ++index) {
-                if ((poll_fds[index].revents & POLLIN) == 0) {
+            for (std::size_t index = 0; index < input_buffers.size(); ++index) {
+                const auto &fd = poll_fds[index];
+                if ((fd.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) {
                     continue;
                 }
-                char buffer[256]{};
-                const ssize_t count = read(traders[index].output_fd, buffer, sizeof(buffer) - 1);
+                auto &pending = input_buffers[index];
+                char buffer[256];
+                const ssize_t count = read(fd.fd, buffer, sizeof(buffer));
                 if (count > 0) {
-                    buffer[count] = '\0';
-                    input_buffers[index] += buffer;
+                    pending.append(buffer, static_cast<std::size_t>(count));
                     std::size_t newline = 0;
-                    while ((newline = input_buffers[index].find('\n')) != std::string::npos) {
-                        process_order_line(input_buffers[index].substr(0, newline), orders_fd,
+                    while ((newline = pending.find('\n')) != std::string::npos) {
+                        process_order_line(pending.substr(0, newline), orders_fd,
                                            forward ? &order_queue : nullptr);
-                        input_buffers[index].erase(0, newline + 1);
+                        pending.erase(0, newline + 1);
                     }
+                } else if (count == 0 || (errno != EINTR && errno != EAGAIN)) {
+                    if (index == manual_index) {
+                        if (count == 0 && !pending.empty()) {
+                            process_order_line(pending, orders_fd, forward ? &order_queue : nullptr);
+                        }
+                        interactive = false;
+                    } else {
+                        close(traders[index].output_fd);
+                        traders[index].output_fd = -1;
+                    }
+                    pending.clear();
                 }
             }
-            if (halt_fd >= 0 && (poll_fds[traders.size()].revents & POLLIN) != 0) {
+            if (halt_fd >= 0 && (poll_fds[halt_index].revents & POLLIN) != 0) {
                 char buffer[128]{};
                 const ssize_t count = read(halt_fd, buffer, sizeof(buffer) - 1);
                 if (count > 0) {
@@ -326,18 +338,15 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-            for (const auto &trader : traders) {
-                waitpid(trader.pid, nullptr, WNOHANG);
+            for (auto &trader : traders) {
+                if (trader.pid > 0 && waitpid(trader.pid, nullptr, WNOHANG) == trader.pid) {
+                    trader.pid = -1;
+                }
             }
         }
 
         if (!traders.empty()) {
             stop_traders(traders, trader_group_id);
-        } else if (!interactive) {
-            while (running) {
-                pause();
-                print_stats_if_due();
-            }
         }
 
         if (orders_fd >= 0) {
