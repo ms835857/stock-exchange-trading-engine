@@ -21,14 +21,14 @@ ifeq ($(strip $(QT5_DEV_ROOT)),)
 endif
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -fPIC -no-pie $(QT_CFLAGS) $(filter %.cpp,$^) $(LDFLAGS) $(QT_LIBS) $(LDLIBS) -o $@
 
-build/feed: module3-feed/feed.cpp $(wildcard module3-feed/*.hpp common/*.hpp)
+build/feed: module3-249579/feed.cpp $(wildcard module3-249579/*.hpp common/*.hpp)
 	mkdir -p build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -pthread $< $(LDFLAGS) $(LDLIBS) -o $@
 
-build/feed_logger: module3-feed/feed_logger.cpp
+build/feed_logger: module3-249579/feed_logger.cpp
 	mkdir -p build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@
 
-build/page_cache: module3-feed/page_cache.cpp
+build/page_cache: module3-249579/page_cache.cpp
 	mkdir -p build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(LDFLAGS) $(LDLIBS) -o $@

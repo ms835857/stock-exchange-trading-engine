@@ -6,7 +6,7 @@ qt_options=()
 if ! pkg-config --exists Qt5Widgets && [[ -d build/qt5-dev/usr/include ]]; then
     qt_options+=(QT5_DEV_ROOT=build/qt5-dev)
 fi
-make -f module3-feed/market_panel.mk "${qt_options[@]}" market-panel
+make -f module3-249579/market_panel.mk "${qt_options[@]}" market-panel
 
 fixture=$(mktemp -d)
 gateway_pid=

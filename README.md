@@ -32,9 +32,9 @@ cash and share reservations, and HALT/RESUME. To see the flow with real FIFOs,
 run `make test` from the repository root. The test acts as the gateway and feed
 and checks the trades and the resulting order book.
 
-Start with `read_orders` in `module2-engine/engine.cpp`. It frames FIFO input
+Start with `read_orders` in `module2-249593/engine.cpp`. It frames FIFO input
 as lines and hands each record to the session. In
-`module2-engine/order_book.hpp`, `process_order` reserves assets and then
+`module2-249593/order_book.hpp`, `process_order` reserves assets and then
 consumes crossing orders, using the resting order's price for each fill.
 The `BAL` record reports available cash and shares after reservations.
 

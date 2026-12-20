@@ -4,7 +4,7 @@
 
 **Final integrated report - 19 December 2026**
 
-**Contributors:** Member 1 Ain Ul Noor (Order Gateway and trader simulation); Member 2 / group lead `ms835857` (Matching Engine, settlement, circuit-breaker integration and xv6 integration); Member 3 Amna Munawar (Market Data Feed and page replacement). The individual contributions are preserved in their Git histories and in the individual report files under `report/`.
+**Contributors:** Member 1 Ain Ul Noor (249590) (Order Gateway and trader simulation); Member 2 / group lead Muhammad Saad (249593) (Matching Engine, settlement, circuit-breaker integration and xv6 integration); Member 3 Amna Munawar (249579) (Market Data Feed and page replacement). The individual contributions are preserved in their Git histories and in the individual report files under `report/`.
 
 ## Abstract
 

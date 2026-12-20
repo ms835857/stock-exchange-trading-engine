@@ -22,11 +22,11 @@ exchange-engine:
 
 GUI_SOURCES := app/exchange_gui.cpp app/orders_panel.cpp app/book_panel.cpp
 GUI_HEADERS := app/orders_panel.h app/book_panel.h common/protocol.hpp
-ifeq ($(words $(wildcard app/market_panel.cpp module3-feed/market_panel.mk)),2)
+ifeq ($(words $(wildcard app/market_panel.cpp module3-249579/market_panel.mk)),2)
 GUI_SOURCES += app/market_panel.cpp
 GUI_HEADERS += app/market_panel.h
 MARKET_FLAG := -DHAS_MARKET_PANEL
-include module3-feed/market_panel.mk
+include module3-249579/market_panel.mk
 exchange-gui: build/feed build/feed_logger build/page_cache
 endif
 

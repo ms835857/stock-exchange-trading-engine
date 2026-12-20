@@ -7,10 +7,10 @@ This guide describes the finished native Linux project. Run commands from the re
 | Part | Purpose | Main files |
 | --- | --- | --- |
 | Order Gateway (Member 1) | Validates orders, accepts manual orders, starts three trader simulators, dispatches accepted orders by FCFS or Round Robin, and relays market controls | `module1-249590/gateway.cpp`, `order_queue.hpp`, `trader_client.cpp` |
-| Matching Engine (Member 2) | Maintains price-time order books, reserves funds or shares, executes trades, and starts settlement children | `module2-engine/engine.cpp`, `order_book.hpp`, `settler.cpp` |
-| Market Data Feed (Member 3) | Builds live ticker data and five-second OHLC candles, logs prices, and detects circuit-breaker thresholds | `module3-feed/feed.cpp`, `feed_pipeline.hpp`, `feed_logger.cpp` |
+| Matching Engine (Member 2) | Maintains price-time order books, reserves funds or shares, executes trades, and starts settlement children | `module2-249593/engine.cpp`, `order_book.hpp`, `settler.cpp` |
+| Market Data Feed (Member 3) | Builds live ticker data and five-second OHLC candles, logs prices, and detects circuit-breaker thresholds | `module3-249579/feed.cpp`, `feed_pipeline.hpp`, `feed_logger.cpp` |
 | GUI | Starts the three services, shows Orders, Order Book, and Market tabs, and stops the services on close | `app/exchange_gui.cpp` and the three panel sources |
-| Page-cache demonstration | Compares FIFO and LRU page faults for a fixed chart-read trace or an entered trace | `module3-feed/page_cache.cpp` |
+| Page-cache demonstration | Compares FIFO and LRU page faults for a fixed chart-read trace or an entered trace | `module3-249579/page_cache.cpp` |
 | xv6-riscv | Adds three system calls to a separate teaching operating system | `xv6/`, `patches/combined.patch` |
 
 The Linux services communicate with three named FIFOs in a temporary directory:
@@ -89,7 +89,7 @@ With the application running, submit `ABC` Sell at price `100`, quantity `1`; th
 ```bash
 make                              # Engine and settler
 make -C module1-249590            # Gateway and trader client
-make -f module3-feed/market_panel.mk build/feed build/feed_logger build/page_cache
+make -f module3-249579/market_panel.mk build/feed build/feed_logger build/page_cache
 ```
 
 The Gateway's default FIFO directory is `/tmp/b17`. For a standalone Gateway preview without an Engine, run `./gateway --directory /tmp/b17 --interactive` from `module1-249590/`, or use its `orders-demo` target after installing Qt. To forward real orders, start the Engine and Feed with the same directory, then run the Gateway with `--directory DIR --interactive --spawn-traders --forward`. `--rr` selects Round Robin. For a manual order sent through the Gateway's standard input, use a newline-terminated record such as `ORDER T0-example T0 ABC B 100 1`.
@@ -97,7 +97,7 @@ The Gateway's default FIFO directory is `/tmp/b17`. For a standalone Gateway pre
 For a standalone Feed preview with synthetic trades and controls:
 
 ```bash
-./module3-feed/demo_market_panel.sh
+./module3-249579/demo_market_panel.sh
 ```
 
 The script creates its own temporary FIFOs and runs a separate Market panel. Press Ctrl-C or close the window to stop it. The Member 2 panel preview is `make gui-demo` followed by `./build/book_panel_demo --smoke` or `./build/book_panel_demo`.
@@ -138,8 +138,8 @@ To try a custom cache trace:
 make bench
 make -C module1-249590 scheduling-bench
 ./build/page_cache --csv > graphs/page_cache_faults.csv
-python3 module3-feed/plot_page_cache.py graphs/page_cache_faults.csv graphs/page_cache_faults.png
-python3 module3-feed/circuit_breaker_experiment.py --engine build/engine --feed build/feed --duration 60 --output-dir graphs
+python3 module3-249579/plot_page_cache.py graphs/page_cache_faults.csv graphs/page_cache_faults.png
+python3 module3-249579/circuit_breaker_experiment.py --engine build/engine --feed build/feed --duration 60 --output-dir graphs
 ```
 
 The deadlock benchmark compares Banker and wait-for detection request costs at several account counts. The scheduling benchmark compares FCFS and Round Robin simulated waiting times. The page-cache CSV/PNG compares FIFO and LRU faults. The threshold experiment runs five isolated sessions in parallel for the requested seconds per threshold and writes executed-trade counts. The experiment's default is 60 seconds; start with a shorter duration for a quick rehearsal. Rerun benchmarks on the presentation machine before quoting its timings.
