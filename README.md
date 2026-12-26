@@ -94,3 +94,9 @@ The Member 2 patch is `patches/member2.patch`, based on commit `fe7728d`.
 Run `calltest`, `priotest`, and `lifetest` at the xv6 prompt to check all three
 calls. Individual patches remain in `patches/`; `patches/combined.patch` applies
 the whole integration to a clean export of the original-source commit.
+
+## Project guide
+
+[Project brief](PRD.md) · [Run locally](docs/RUNBOOK.md) · [Architecture](docs/ARCHITECTURE.md) · [Review status](PROJECT_STATUS.md)
+
+![Receive orders → Match the book → Settle trades](docs/media/workflow.png)
